@@ -4,11 +4,13 @@ import { RetrievalModule } from '../retrieval/retrieval.module';
 import { SimulationsModule } from '../simulations/simulations.module';
 import { ReportsController } from './reports.controller';
 import { ReportsService } from './reports.service';
+import { ChatsController } from './chats.controller';
+import { ChatsService } from './chats.service';
 
 @Module({
   imports: [ProjectsModule, RetrievalModule, SimulationsModule],
-  controllers: [ReportsController],
-  providers: [ReportsService],
-  exports: [ReportsService],
+  controllers: [ReportsController, ChatsController],
+  providers: [ReportsService, ChatsService],
+  exports: [ReportsService, ChatsService],
 })
 export class ReportingModule {}
