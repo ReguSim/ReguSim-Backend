@@ -237,6 +237,19 @@ function validateSnapshot(snapshot: SimulationSnapshot): void {
     if (!assignmentIds.has(assignment.id)) {
       throw new Error(`Assignment ${assignment.id} tidak termasuk scenario snapshot.`);
     }
+    const hasEffectiveEvent = snapshot.scenario.events.some(
+      (event) =>
+        event.type === 'effective_date_reached' &&
+        (event.targetStakeholderIds.length === 0 ||
+          event.targetStakeholderIds.includes(assignment.stakeholderId)) &&
+        (event.targetObligationIds.length === 0 ||
+          event.targetObligationIds.includes(assignment.obligationId)),
+    );
+    if (!hasEffectiveEvent) {
+      throw new Error(
+        `Scenario tidak memiliki effective_date_reached untuk assignment ${assignment.id}.`,
+      );
+    }
   }
 }
 
@@ -254,7 +267,6 @@ function withBaselineEvents(snapshot: SimulationSnapshot): ScenarioEvent[] {
       Math.max(1, Math.floor(snapshot.scenario.horizonDays * 0.75)),
       'deadline',
     ],
-    ['effective_date_reached', snapshot.scenario.horizonDays, 'effective-date'],
   ];
   for (const [type, day, label] of required) {
     for (const assignment of snapshot.assignments) {
