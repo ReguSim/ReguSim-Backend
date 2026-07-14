@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { UnprocessableEntityException } from '@nestjs/common';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { Scenario, StakeholderObligation } from '../domain/model';
+import type { EvidenceSnapshotResponse } from '../contracts/api-contract';
+import type { Passage, Scenario, StakeholderObligation } from '../domain/model';
 import { json, readJsonRow } from '../persistence/json-store';
 import {
   type ApplicationSliceFixture,
@@ -9,6 +10,7 @@ import {
   insertEvidenceSnapshot,
   runnableScenarioInput,
 } from '../../test/fixtures/application-slice';
+import { ExactVectorIndex } from '../retrieval/exact-vector-index';
 
 describe('ScenariosService', () => {
   let fixture: ApplicationSliceFixture;
@@ -51,6 +53,105 @@ describe('ScenariosService', () => {
       frozen,
       secondVersion,
     ]);
+  });
+
+  it('copies exact compiler manifests and gates embedding manifest on current full coverage', () => {
+    const database = fixture.databases.get(fixture.ids.projectId);
+    const passageId = randomUUID();
+    const text = 'Penyelenggara wajib menyimpan bukti pelaporan.';
+    const passage: Passage = {
+      id: passageId,
+      projectId: fixture.ids.projectId,
+      documentId: fixture.ids.documentId,
+      ordinal: 0,
+      text,
+      hierarchy: ['Fixture'],
+      anchor: {
+        documentId: fixture.ids.documentId,
+        page: null,
+        section: 'Fixture',
+        paragraph: 1,
+        startOffset: 0,
+        endOffset: text.length,
+        excerpt: text,
+      },
+    };
+    database
+      .prepare(
+        `INSERT INTO passages(id, project_id, document_id, ordinal, text, hierarchy_json, anchor_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        passage.id,
+        passage.projectId,
+        passage.documentId,
+        passage.ordinal,
+        passage.text,
+        JSON.stringify(passage.hierarchy),
+        JSON.stringify(passage.anchor),
+      );
+    const digest = '9'.repeat(64);
+    const modelDigest = '8'.repeat(64);
+    const embeddingManifest = {
+      provider: 'ollama',
+      model: 'nomic-embed-text:latest',
+      version: digest,
+    };
+    new ExactVectorIndex(fixture.databases).upsert(
+      fixture.ids.projectId,
+      [passage],
+      embeddingManifest,
+      [[0.1, 0.2, 0.3]],
+    );
+    const evidence = readJsonRow<EvidenceSnapshotResponse>(
+      database,
+      'SELECT data_json FROM evidence_snapshots WHERE project_id = ? AND version = ?',
+      fixture.ids.projectId,
+      fixture.ids.evidenceVersion,
+    )!;
+    const modelManifest = { provider: 'ollama', model: 'qwen3:8b', version: modelDigest };
+    const promptManifest = { id: 'regulatory-clause-extraction', version: '1.0.0' };
+    const updatedEvidence = {
+      ...evidence,
+      acceptedPassageIds: [passageId],
+      modelManifest,
+      promptManifest,
+      compilerManifests: [
+        { modelManifest, promptManifest, candidateIds: evidence.acceptedCandidateIds },
+      ],
+      embeddingManifest,
+      embeddingCoverage: {
+        complete: true,
+        coveredPassageIds: [passageId],
+        missingPassageIds: [],
+        reason: null,
+      },
+      limitations: [],
+    };
+    database
+      .prepare('UPDATE evidence_snapshots SET data_json = ? WHERE project_id = ? AND version = ?')
+      .run(json(updatedEvidence), fixture.ids.projectId, fixture.ids.evidenceVersion);
+    const scenario = fixture.scenarios.upsert(
+      fixture.ids.projectId,
+      randomUUID(),
+      runnableScenarioInput(fixture),
+    );
+    const frozen = fixture.scenarios.freeze(scenario.id);
+
+    const snapshot = fixture.scenarios.buildSnapshot(frozen);
+
+    expect(snapshot.modelManifest).toEqual(modelManifest);
+    expect(snapshot.promptManifest).toEqual(promptManifest);
+    expect(snapshot.compilerManifests).toEqual(updatedEvidence.compilerManifests);
+    expect(snapshot.embeddingManifest).toEqual(embeddingManifest);
+    database.prepare('UPDATE passages SET text = ? WHERE id = ?').run('teks berubah', passageId);
+
+    const staleSnapshot = fixture.scenarios.buildSnapshot(frozen);
+
+    expect(staleSnapshot.embeddingManifest).toBeNull();
+    expect(staleSnapshot.manifestLimitations).toEqual(
+      expect.arrayContaining([expect.stringContaining('coverage passage saat ini tidak cocok')]),
+    );
   });
 
   it('requires an explicit effective-date event for every selected assignment', () => {

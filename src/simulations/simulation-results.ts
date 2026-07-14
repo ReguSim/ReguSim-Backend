@@ -355,6 +355,7 @@ function buildLimitations(batch: SimulationBatchResponse, snapshot: SimulationSn
     'Frekuensi Monte Carlo hanya berlaku untuk evidence, rule set, distribution, dan asumsi pada manifest run ini.',
     'Confidence reaksi mengukur kestabilan output model, bukan tingkat keyakinan stakeholder dunia nyata.',
   ];
+  limitations.push(...(snapshot.manifestLimitations ?? []));
   if (snapshot.ruleSet.status !== 'approved') {
     limitations.push('Rule set masih berstatus draft dan memerlukan review domain expert.');
   }

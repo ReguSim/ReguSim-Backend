@@ -15,6 +15,6 @@ import { RetrievalController } from './retrieval.controller';
     RetrievalService,
   ],
   controllers: [RetrievalController],
-  exports: [RetrievalService],
+  exports: [RetrievalService, ExactVectorIndex, EMBEDDING_PROVIDER],
 })
 export class RetrievalModule {}

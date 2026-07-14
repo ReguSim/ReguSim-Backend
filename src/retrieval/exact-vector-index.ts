@@ -29,6 +29,14 @@ export interface VectorRankingResult {
   staleEmbeddingCount: number;
 }
 
+export interface EmbeddingCoverageResult {
+  complete: boolean;
+  manifest: EmbeddingManifest | null;
+  coveredPassageIds: string[];
+  missingPassageIds: string[];
+  reason: string | null;
+}
+
 @Injectable()
 export class ExactVectorIndex {
   constructor(private readonly databases: DatabaseManagerService) {}
@@ -40,6 +48,89 @@ export class ExactVectorIndex {
        WHERE project_id = ? AND kind = 'passage_embedding' ORDER BY created_at`,
       projectId,
     ).filter((record) => sameManifest(record.manifest, manifest));
+  }
+
+  coverageForPassages(
+    projectId: string,
+    passageIds: string[],
+    requiredManifest?: EmbeddingManifest,
+  ): EmbeddingCoverageResult {
+    const requested = [...new Set(passageIds)].sort();
+    if (requested.length === 0) {
+      return {
+        complete: false,
+        manifest: null,
+        coveredPassageIds: [],
+        missingPassageIds: [],
+        reason: 'no_evidence_passages',
+      };
+    }
+    const database = this.databases.get(projectId);
+    const placeholders = requested.map(() => '?').join(', ');
+    const passageRows = database
+      .prepare(`SELECT id, text FROM passages WHERE project_id = ? AND id IN (${placeholders})`)
+      .all(projectId, ...requested) as unknown as Array<{ id: string; text: string }>;
+    const textHashes = new Map(passageRows.map((passage) => [passage.id, sha256(passage.text)]));
+    const requestedSet = new Set(requested);
+    const allRecords = readJsonRows<PassageEmbeddingRecord>(
+      database,
+      `SELECT data_json FROM artifacts
+       WHERE project_id = ? AND kind = 'passage_embedding' ORDER BY created_at DESC, id`,
+      projectId,
+    ).filter(
+      (record) =>
+        requestedSet.has(record.passageId) &&
+        exactDigest(record.manifest.version) &&
+        textHashes.get(record.passageId) === record.textSha256,
+    );
+    const candidates = new Map<
+      string,
+      { manifest: EmbeddingManifest; passageIds: Set<string>; newest: string }
+    >();
+    for (const record of allRecords) {
+      if (requiredManifest && !sameManifest(record.manifest, requiredManifest)) continue;
+      const key = manifestKey(record.manifest);
+      const current = candidates.get(key) ?? {
+        manifest: structuredClone(record.manifest),
+        passageIds: new Set<string>(),
+        newest: record.createdAt,
+      };
+      current.passageIds.add(record.passageId);
+      if (record.createdAt > current.newest) current.newest = record.createdAt;
+      candidates.set(key, current);
+    }
+    const complete = [...candidates.values()]
+      .filter((candidate) => requested.every((passageId) => candidate.passageIds.has(passageId)))
+      .sort(
+        (left, right) =>
+          right.newest.localeCompare(left.newest) ||
+          manifestKey(left.manifest).localeCompare(manifestKey(right.manifest)),
+      )[0];
+    if (complete) {
+      return {
+        complete: true,
+        manifest: complete.manifest,
+        coveredPassageIds: requested,
+        missingPassageIds: [],
+        reason: null,
+      };
+    }
+    const best = [...candidates.values()].sort(
+      (left, right) =>
+        right.passageIds.size - left.passageIds.size || right.newest.localeCompare(left.newest),
+    )[0];
+    const coveredPassageIds = best ? [...best.passageIds].sort() : [];
+    return {
+      complete: false,
+      manifest: null,
+      coveredPassageIds,
+      missingPassageIds: requested.filter((passageId) => !coveredPassageIds.includes(passageId)),
+      reason: requiredManifest
+        ? 'required_embedding_manifest_not_fully_covered'
+        : allRecords.length > 0
+          ? 'no_single_embedding_manifest_covers_all_evidence'
+          : 'no_validated_embedding_records',
+    };
   }
 
   upsert(
@@ -169,6 +260,14 @@ function sameManifest(left: EmbeddingManifest, right: EmbeddingManifest): boolea
   return (
     left.provider === right.provider && left.model === right.model && left.version === right.version
   );
+}
+
+function manifestKey(manifest: EmbeddingManifest): string {
+  return `${manifest.provider}\u0000${manifest.model}\u0000${manifest.version}`;
+}
+
+function exactDigest(value: string): boolean {
+  return /^[a-f0-9]{64}$/.test(value);
 }
 
 function sha256(value: string): string {

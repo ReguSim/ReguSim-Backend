@@ -1,4 +1,4 @@
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
 import type { z } from 'zod';
 import { z as schema } from 'zod';
@@ -8,10 +8,13 @@ import type { EvidenceSnapshotResponse } from '../contracts/api-contract';
 import type {
   ClauseModality,
   CompilerCandidate,
+  CompilerGenerationManifest,
+  ModelManifest,
   Obligation,
   Passage,
   Stakeholder,
   StakeholderObligation,
+  PromptManifest,
 } from '../domain/model';
 import { DEFAULT_RULE_SET } from '../domain/model';
 import { withCanonicalStakeholderFactors } from '../domain/factor-catalog';
@@ -22,6 +25,7 @@ import { DatabaseManagerService } from '../persistence/database-manager.service'
 import { EvidenceStateService } from '../persistence/evidence-state.service';
 import { json, readJsonRow, readJsonRows, transaction } from '../persistence/json-store';
 import { ProjectsService } from '../projects/projects.service';
+import { ExactVectorIndex } from '../retrieval/exact-vector-index';
 
 type ReviewCandidateInput = z.infer<typeof reviewCandidateSchema>;
 
@@ -61,6 +65,8 @@ const llmClauseSchema = schema
 
 @Injectable()
 export class CompilerService {
+  private readonly vectorIndex: ExactVectorIndex;
+
   constructor(
     private readonly databases: DatabaseManagerService,
     private readonly projects: ProjectsService,
@@ -68,7 +74,10 @@ export class CompilerService {
     private readonly model: ModelGatewayService,
     private readonly audit: AuditService,
     private readonly evidenceState: EvidenceStateService,
-  ) {}
+    @Optional() vectorIndex?: ExactVectorIndex,
+  ) {
+    this.vectorIndex = vectorIndex ?? new ExactVectorIndex(databases);
+  }
 
   queue(projectId: string, idempotencyKey?: string) {
     this.projects.assertMutable(projectId);
@@ -208,6 +217,36 @@ export class CompilerService {
         message: 'Belum ada dokumen yang selesai diparsing.',
       });
     }
+    const acceptedPassageIds = [
+      ...new Set(accepted.map((candidate) => candidate.passageId)),
+    ].sort();
+    const compilerManifests = buildCompilerManifests(accepted);
+    const incompleteCompilerManifest = accepted.some(
+      (candidate) =>
+        (candidate.extractionModelManifest && !candidate.extractionPromptManifest) ||
+        (!candidate.extractionModelManifest && candidate.extractionPromptManifest),
+    );
+    const embeddingCoverage = this.vectorIndex.coverageForPassages(projectId, acceptedPassageIds);
+    const modelManifest =
+      compilerManifests.length === 1 ? structuredClone(compilerManifests[0]!.modelManifest) : null;
+    const promptManifest =
+      compilerManifests.length === 1 ? structuredClone(compilerManifests[0]!.promptManifest) : null;
+    const limitations: string[] = [];
+    if (incompleteCompilerManifest) {
+      limitations.push(
+        'Sebagian candidate mempunyai provenance model/prompt yang tidak lengkap; manifest generasi tunggal tidak diterbitkan.',
+      );
+    }
+    if (compilerManifests.length > 1) {
+      limitations.push(
+        'Evidence dibuat oleh lebih dari satu pasangan model/prompt; lihat compilerManifests per candidate.',
+      );
+    }
+    if (!embeddingCoverage.complete) {
+      limitations.push(
+        `Embedding manifest tidak dibekukan karena coverage evidence belum lengkap (${embeddingCoverage.reason ?? 'unknown'}).`,
+      );
+    }
     const domainTables = [
       'stakeholders',
       'obligations',
@@ -241,6 +280,11 @@ export class CompilerService {
           modelData,
           baselineRuleSet: DEFAULT_RULE_SET,
           compilerVersion: 'regusim-regulatory-compiler/1.0.0',
+          acceptedPassageIds,
+          compilerManifests,
+          embeddingManifest: embeddingCoverage.manifest,
+          embeddingCoverage,
+          limitations,
         }),
       )
       .digest('hex');
@@ -259,7 +303,19 @@ export class CompilerService {
       projectId,
       documentHashes,
       acceptedCandidateIds: accepted.map((candidate) => candidate.id).sort(),
+      acceptedPassageIds,
       stakeholderModelVersion: `sm-${digest.slice(20, 40)}`,
+      compilerManifests,
+      modelManifest,
+      promptManifest,
+      embeddingManifest: embeddingCoverage.complete ? embeddingCoverage.manifest : null,
+      embeddingCoverage: {
+        complete: embeddingCoverage.complete,
+        coveredPassageIds: embeddingCoverage.coveredPassageIds,
+        missingPassageIds: embeddingCoverage.missingPassageIds,
+        reason: embeddingCoverage.reason,
+      },
+      limitations,
       createdAt: new Date().toISOString(),
       valid: true,
       invalidatedAt: null,
@@ -364,6 +420,8 @@ export class CompilerService {
     const llmDrafts = generated.value.clauses.map((clause) => ({
       ...clause,
       provenanceNote: `Candidate lokal ${generated.manifest.model}; prompt ${generated.prompt.id}@${generated.prompt.version}.`,
+      modelManifest: structuredClone(generated.manifest),
+      promptManifest: structuredClone(generated.prompt),
     }));
     return mergeDrafts(deterministic, llmDrafts);
   }
@@ -503,6 +561,8 @@ interface CandidateDraft {
   sector: string | null;
   confidence: number;
   provenanceNote: string;
+  modelManifest: ModelManifest | null;
+  promptManifest: PromptManifest | null;
 }
 
 interface PassageRow {
@@ -566,6 +626,8 @@ function deterministicExtract(text: string): CandidateDraft[] {
         sector: null,
         confidence: actor.length >= 3 && action.length >= 3 ? 0.76 : 0.45,
         provenanceNote: `Deterministic Indonesian modality rule: ${pattern.marker}.`,
+        modelManifest: null,
+        promptManifest: null,
       });
       break;
     }
@@ -598,6 +660,8 @@ function fallbackDraft(
     sector: null,
     confidence,
     provenanceNote: 'Deterministic keyword candidate; actor requires analyst review.',
+    modelManifest: null,
+    promptManifest: null,
   };
 }
 
@@ -635,6 +699,8 @@ function createCandidate(
     reviewerNote: null,
     materializedStakeholderId: null,
     materializedObligationId: null,
+    extractionModelManifest: draft.modelManifest ? structuredClone(draft.modelManifest) : null,
+    extractionPromptManifest: draft.promptManifest ? structuredClone(draft.promptManifest) : null,
     createdAt,
     reviewedAt: null,
   };
@@ -714,4 +780,28 @@ function candidateEdits(current: CompilerCandidate, input: ReviewCandidateInput)
   return REVIEW_EDITABLE_FIELDS.filter(
     (field) => input[field] !== undefined && input[field] !== current[field],
   );
+}
+
+function buildCompilerManifests(accepted: CompilerCandidate[]): CompilerGenerationManifest[] {
+  const groups = new Map<string, CompilerGenerationManifest>();
+  for (const candidate of accepted) {
+    const modelManifest = candidate.extractionModelManifest;
+    const promptManifest = candidate.extractionPromptManifest;
+    if (!modelManifest || !promptManifest) continue;
+    const key = JSON.stringify([modelManifest, promptManifest]);
+    const current = groups.get(key) ?? {
+      modelManifest: structuredClone(modelManifest),
+      promptManifest: structuredClone(promptManifest),
+      candidateIds: [],
+    };
+    current.candidateIds.push(candidate.id);
+    groups.set(key, current);
+  }
+  return [...groups.values()]
+    .map((entry) => ({ ...entry, candidateIds: entry.candidateIds.sort() }))
+    .sort((left, right) =>
+      JSON.stringify([left.modelManifest, left.promptManifest]).localeCompare(
+        JSON.stringify([right.modelManifest, right.promptManifest]),
+      ),
+    );
 }

@@ -1,5 +1,6 @@
 import type {
   CompilerCandidate,
+  CompilerGenerationManifest,
   DocumentRecord,
   AssumptionEntry,
   AuditEntry,
@@ -7,6 +8,8 @@ import type {
   ObligationState,
   Project,
   ProportionInterval,
+  ModelManifest,
+  PromptManifest,
   Provenance,
   ReportClaim,
   Relationship,
@@ -140,6 +143,18 @@ export interface EvidenceSnapshotResponse {
   documentHashes: string[];
   acceptedCandidateIds: string[];
   stakeholderModelVersion: string;
+  acceptedPassageIds?: string[];
+  compilerManifests?: CompilerGenerationManifest[];
+  modelManifest?: ModelManifest | null;
+  promptManifest?: PromptManifest | null;
+  embeddingManifest?: ModelManifest | null;
+  embeddingCoverage?: {
+    complete: boolean;
+    coveredPassageIds: string[];
+    missingPassageIds: string[];
+    reason: string | null;
+  };
+  limitations?: string[];
   createdAt: string;
   /** Optional only while reading pre-v2 local snapshots; API serializers normalize it. */
   valid?: boolean;
@@ -284,8 +299,11 @@ export interface SimulationManifestResponse {
   stakeholderModelVersion: string;
   compilerVersion: string;
   ruleSetVersion: string;
-  modelManifest: { provider: string; model: string; version: string } | null;
-  embeddingManifest: { provider: string; model: string; version: string } | null;
+  modelManifest: ModelManifest | null;
+  promptManifest?: PromptManifest | null;
+  compilerManifests?: CompilerGenerationManifest[];
+  embeddingManifest: ModelManifest | null;
+  limitations?: string[];
   applicationVersion: string;
   seedBase: number;
   locale: string;

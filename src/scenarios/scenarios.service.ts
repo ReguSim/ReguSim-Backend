@@ -1,4 +1,9 @@
-import { Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  Optional,
+  UnprocessableEntityException,
+} from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import type { z } from 'zod';
 import type {
@@ -22,6 +27,7 @@ import { DatabaseManagerService } from '../persistence/database-manager.service'
 import { EvidenceStateService } from '../persistence/evidence-state.service';
 import { json, readJsonRow, readJsonRows, transaction } from '../persistence/json-store';
 import { ProjectsService } from '../projects/projects.service';
+import { ExactVectorIndex } from '../retrieval/exact-vector-index';
 import { type ScenarioValidationContext, validateScenario } from './scenario-validation';
 
 type UpsertScenarioInput = z.infer<typeof upsertScenarioSchema>;
@@ -30,12 +36,17 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3
 
 @Injectable()
 export class ScenariosService {
+  private readonly vectorIndex: ExactVectorIndex;
+
   constructor(
     private readonly databases: DatabaseManagerService,
     private readonly projects: ProjectsService,
     private readonly audit: AuditService,
     private readonly evidenceState: EvidenceStateService,
-  ) {}
+    @Optional() vectorIndex?: ExactVectorIndex,
+  ) {
+    this.vectorIndex = vectorIndex ?? new ExactVectorIndex(databases);
+  }
 
   upsert(projectId: string, scenarioId: string, input: UpsertScenarioInput): Scenario {
     this.assertScenarioId(scenarioId);
@@ -268,6 +279,53 @@ export class ScenariosService {
       ...scenario.stakeholderIds,
     );
     const assumptions = this.canonicalSnapshotAssumptions(scenario, stakeholders, relationships);
+    const acceptedPassageIds = this.selectedEvidencePassageIds(
+      scenario.projectId,
+      evidence.acceptedPassageIds ?? [],
+      scenario.selectedDocumentIds,
+    );
+    const manifestLimitations = [...(evidence.limitations ?? [])];
+    const compilerManifests = structuredClone(evidence.compilerManifests ?? []);
+    const evidenceModelManifest =
+      evidence.modelManifest ?? compilerManifests[0]?.modelManifest ?? null;
+    const evidencePromptManifest =
+      evidence.promptManifest ?? compilerManifests[0]?.promptManifest ?? null;
+    const modelManifest =
+      compilerManifests.length <= 1 &&
+      evidenceModelManifest &&
+      exactModelDigest(evidenceModelManifest.version)
+        ? structuredClone(evidenceModelManifest)
+        : null;
+    const promptManifest =
+      modelManifest && evidencePromptManifest ? structuredClone(evidencePromptManifest) : null;
+    if (evidenceModelManifest && !modelManifest) {
+      manifestLimitations.push(
+        'Generation model manifest tidak dilampirkan karena digest tidak exact atau lebih dari satu model dipakai.',
+      );
+    }
+    let embeddingManifest = null;
+    if (
+      evidence.embeddingManifest &&
+      exactModelDigest(evidence.embeddingManifest.version) &&
+      acceptedPassageIds.length > 0
+    ) {
+      const coverage = this.vectorIndex.coverageForPassages(
+        scenario.projectId,
+        acceptedPassageIds,
+        evidence.embeddingManifest,
+      );
+      if (coverage.complete) {
+        embeddingManifest = coverage.manifest;
+      } else {
+        manifestLimitations.push(
+          `Embedding manifest dilepas dari run karena coverage passage saat ini tidak cocok (${coverage.reason ?? 'unknown'}).`,
+        );
+      }
+    } else {
+      manifestLimitations.push(
+        'Embedding manifest tidak dilampirkan: evidence snapshot tidak memiliki coverage exact untuk passage scenario terpilih.',
+      );
+    }
     return {
       scenario: structuredClone(scenario),
       stakeholders,
@@ -280,12 +338,32 @@ export class ScenariosService {
       evidenceSnapshotVersion: evidence.version,
       stakeholderModelVersion: evidence.stakeholderModelVersion,
       compilerVersion: 'regulatory-compiler-v1',
-      modelManifest: null,
-      embeddingManifest: null,
+      modelManifest,
+      promptManifest,
+      compilerManifests,
+      embeddingManifest,
+      manifestLimitations: [...new Set(manifestLimitations)],
       applicationVersion: '0.1.0',
       locale: 'id-ID',
       timezone: 'Asia/Jakarta',
     };
+  }
+
+  private selectedEvidencePassageIds(
+    projectId: string,
+    evidencePassageIds: string[],
+    documentIds: string[],
+  ): string[] {
+    if (evidencePassageIds.length === 0 || documentIds.length === 0) return [];
+    const rows = this.databases
+      .get(projectId)
+      .prepare(
+        `SELECT id FROM passages WHERE project_id = ?
+         AND id IN (${placeholders(evidencePassageIds.length)})
+         AND document_id IN (${placeholders(documentIds.length)}) ORDER BY id`,
+      )
+      .all(projectId, ...evidencePassageIds, ...documentIds) as unknown as Array<{ id: string }>;
+    return rows.map((row) => row.id);
   }
 
   private syncScenarioAssumptions(scenario: Scenario, previous: Scenario | null): void {
@@ -563,6 +641,10 @@ export class ScenariosService {
       message: 'Scenario tidak ditemukan.',
     });
   }
+}
+
+function exactModelDigest(value: string): boolean {
+  return /^[a-f0-9]{64}$/.test(value);
 }
 
 function placeholders(count: number): string {

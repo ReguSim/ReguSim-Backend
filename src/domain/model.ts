@@ -86,6 +86,24 @@ export type ClauseModality =
 
 export type ReviewStatus = 'pending' | 'accepted' | 'rejected';
 
+export interface ModelManifest {
+  provider: string;
+  model: string;
+  /** Exact immutable model digest/checkpoint identifier. */
+  version: string;
+}
+
+export interface PromptManifest {
+  id: string;
+  version: string;
+}
+
+export interface CompilerGenerationManifest {
+  modelManifest: ModelManifest;
+  promptManifest: PromptManifest;
+  candidateIds: Id[];
+}
+
 export interface CompilerCandidate {
   id: Id;
   projectId: Id;
@@ -109,6 +127,9 @@ export interface CompilerCandidate {
   reviewerNote: string | null;
   materializedStakeholderId: Id | null;
   materializedObligationId: Id | null;
+  /** Null means deterministic extraction or a fail-closed model fallback. */
+  extractionModelManifest?: ModelManifest | null;
+  extractionPromptManifest?: PromptManifest | null;
   createdAt: string;
   reviewedAt: string | null;
 }
@@ -364,8 +385,11 @@ export interface SimulationSnapshot {
   evidenceSnapshotVersion: string;
   stakeholderModelVersion: string;
   compilerVersion: string;
-  modelManifest: { provider: string; model: string; version: string } | null;
-  embeddingManifest: { provider: string; model: string; version: string } | null;
+  modelManifest: ModelManifest | null;
+  promptManifest?: PromptManifest | null;
+  compilerManifests?: CompilerGenerationManifest[];
+  embeddingManifest: ModelManifest | null;
+  manifestLimitations?: string[];
   applicationVersion: string;
   locale: string;
   timezone: string;
