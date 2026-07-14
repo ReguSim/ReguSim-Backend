@@ -10,7 +10,7 @@ Development happens on the `dev` branch. Release-ready changes are promoted to `
 
 This is a development implementation of the Core MVP. A passing backend build is not evidence of a signed, legally cleared, domain-validated, or production-ready desktop release. Canonical acceptance evidence is tracked in `docs/governance/RELEASE_GATE.md`.
 
-Backend verification snapshot on 14 July 2026: ESLint, TypeScript type-check, 23 test files/102 tests, Nest production build, and loopback production-start smoke passed. The API E2E covers the deterministic fallback flow through intake, compiler review, model editing, retrieval, evidence freeze, simulation, RIA/export, entity chat, diagnostics, backup download, deletion, portable import, reopen, and chat recovery. This does not prove live-model quality, frontend-to-real-backend desktop E2E, packaging, offline/no-egress behavior, or any external gate.
+Backend verification snapshot on 14 July 2026: ESLint, TypeScript type-check, 32 test files/140 tests, Nest production build, and loopback production-start smoke passed. The API E2E covers the deterministic fallback flow through intake, compiler review, model editing, retrieval, evidence freeze, simulation, RIA/export, entity chat, diagnostics, backup download, deletion, portable import, reopen, and chat recovery. The paired frontend's real HTTP integration also passed through `HttpReguSimApi → Nest/Fastify → SQLite`, including a backend restart and project reopen. This does not prove approved live-model quality, an executed real-browser/packaged-desktop E2E, offline/no-egress behavior, or any external gate.
 
 ## Quick start
 
@@ -40,6 +40,7 @@ Ollama is optional for deterministic development. An empty `REGUSIM_OLLAMA_MODEL
 - `docs/release/RELEASE_RUNBOOK.md` — paired-repository release, artifact, verification, and external gates.
 - `docs/release/SUPPLY_CHAIN.md` — dependency, model, license, notices, and SBOM workflow.
 - `docs/context/IMPORT_GUIDE.md` — official-source document intake.
+- `docs/quality/GOLD_SET_EVALUATION.md` — versioned compiler evaluation runner and interpretation boundary.
 - `docs/product/MVP_SCOPE.md` — fixed Core MVP boundary.
 
 ## Product boundary

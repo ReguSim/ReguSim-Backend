@@ -4,7 +4,7 @@ Do not mark an item complete without the named evidence. Code existence alone is
 
 ## Automated development snapshot — 14 July 2026
 
-The backend repository currently passes ESLint, TypeScript type-check, 23 test files/102 tests, Nest production build, and a loopback production-start smoke. Automated API evidence covers the deterministic MD-fixture flow, including compiler review, stakeholder edits, retrieval degraded mode, snapshot, simulation/replay/sensitivity, RIA/export download, persistent chat, diagnostic download, portable backup, delete/import, and chat recovery. These results do not close the unchecked release boxes below: PDF/TXT/scan-only matrices, approved live-model behavior, real frontend-to-backend desktop E2E, packaged/offline/no-egress verification, release-bundle artifacts, and human/external approvals remain open.
+The backend repository currently passes ESLint, TypeScript type-check, 32 test files/140 tests, Nest production build, and a loopback production-start smoke. Automated API evidence covers the deterministic MD-fixture flow, including compiler review, stakeholder edits, retrieval degraded mode, snapshot, simulation/replay/sensitivity, RIA/export download, persistent chat, diagnostic download, portable backup, delete/import, and chat recovery. A separate real HTTP integration passes through the React API adapter, production Nest/Fastify backend, restart, and persisted SQLite reopen. These results do not close the remaining release boxes: public-fixture format E2E, approved live-model behavior, executed real-browser/packaged-desktop E2E, offline/no-egress verification, release-bundle artifacts, and human/external approvals remain open.
 
 ## Repository and legal
 
@@ -15,24 +15,25 @@ The backend repository currently passes ESLint, TypeScript type-check, 23 test f
 ## Product and data
 
 - [ ] PDF text-layer, TXT, and MD complete the flow without code edits — evidence: E2E logs/video using public fixtures.
-- [ ] Source hashes/anchors and immutable snapshot survive reopen/restore — evidence: integration test.
-- [ ] Compiler review and corrections persist — evidence: API/UI test.
-- [ ] Scenario validation blocks incomplete or contradictory input — evidence: negative tests.
+- [x] Source hashes/anchors and immutable snapshot survive reopen/restore — evidence: API recovery integration test.
+- [x] Compiler review and corrections persist — evidence: API E2E and portable restore test.
+- [x] Scenario validation blocks incomplete or contradictory input — evidence: negative service/API tests.
 
 ## Simulation and AI
 
-- [ ] Legal transition invariants and event bounds pass — evidence: unit/property tests.
-- [ ] Seeded replay produces identical canonical hash — evidence: deterministic replay test.
-- [ ] Aggregates reconcile with raw run data — evidence: aggregation test.
+- [x] Legal transition invariants and event bounds pass — evidence: state-machine/engine/Monte Carlo tests.
+- [x] Seeded replay produces identical canonical hash — evidence: deterministic replay test.
+- [x] Aggregates reconcile with raw run data — evidence: simulation result and persisted-run tests.
 - [ ] Live local model performs schema-valid extraction and grounded chat — evidence: recorded model manifest and live integration test. Mock-only tests do not close this gate.
-- [ ] LLM is not invoked inside the simulation loop — evidence: architecture test/instrumentation.
+- [x] Exact generation/embedding digests fail closed and persist to run evidence when coverage is complete — evidence: registry, retrieval, compiler, and scenario manifest tests.
+- [x] LLM is not invoked inside the simulation loop — evidence: architecture test/instrumentation.
 
 ## Security and recovery
 
-- [ ] Backend binds only to loopback and exact origins — evidence: integration/security test.
+- [x] Backend binds only to loopback and exact origins — evidence: six guard tests and production startup smoke.
 - [ ] Ephemeral token is required and absent from logs/disk — evidence: startup and log inspection test.
-- [ ] Malformed/oversized/scan-only inputs fail safely — evidence: parser/security tests.
-- [ ] Backup, migration, integrity check, and restore succeed — evidence: recovery test.
+- [x] Malformed/oversized/scan-only inputs fail safely — evidence: parser and atomic intake tests.
+- [x] Backup, migration, integrity check, and restore succeed — evidence: migration, backup, restore, tamper, and portable import tests.
 - [ ] Offline run succeeds and no telemetry/network egress occurs — evidence: offline test and network observation.
 
 ## Desktop and release artifact
