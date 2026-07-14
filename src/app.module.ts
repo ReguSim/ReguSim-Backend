@@ -5,9 +5,10 @@ import { RuntimeConfigService } from './config/runtime-config.service';
 import { SystemController } from './system/system.controller';
 import { PersistenceModule } from './persistence/persistence.module';
 import { ProjectsModule } from './projects/projects.module';
+import { JobsModule } from './jobs/jobs.module';
 
 @Module({
-  imports: [PersistenceModule, ProjectsModule],
+  imports: [PersistenceModule, JobsModule, ProjectsModule],
   controllers: [SystemController],
   providers: [
     RuntimeConfigService,
