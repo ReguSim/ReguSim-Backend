@@ -80,7 +80,15 @@ export function renderPrompt(
   values: Record<string, string>,
 ): string {
   return Object.entries(values).reduce(
-    (rendered, [key, value]) => rendered.replaceAll(`{{${key}}}`, value),
+    (rendered, [key, value]) => rendered.replaceAll(`{{${key}}}`, escapePromptData(value)),
     prompt.template,
   );
+}
+
+function escapePromptData(value: string): string {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('\u0000', '\uFFFD');
 }
