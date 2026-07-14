@@ -1,0 +1,47 @@
+schema_version: 1
+release_policy:
+  default_model: null
+  redistribution_approved: false
+  notes: No model checkpoint is approved merely because an adapter or family name exists in code.
+
+models: []
+
+required_fields:
+  - model_id
+  - exact_version_or_hash
+  - provider
+  - source_url
+  - architecture
+  - quantization
+  - license_text_path
+  - commercial_use_decision
+  - redistribution_decision
+  - supported_languages
+  - hardware_requirements
+  - evaluation_result_path
+  - known_limitations
+  - approval_date
+  - approver
+  - file_checksums
+  - data_handling_behavior
+  - replacement_or_rollback_model
+
+candidate_template:
+  model_id: null
+  exact_version_or_hash: null
+  provider: ollama
+  source_url: null
+  architecture: null
+  quantization: null
+  license_text_path: null
+  commercial_use_decision: pending
+  redistribution_decision: pending
+  supported_languages: []
+  hardware_requirements: null
+  evaluation_result_path: null
+  known_limitations: []
+  approval_date: null
+  approver: null
+  file_checksums: []
+  data_handling_behavior: local-loopback-only
+  replacement_or_rollback_model: null

@@ -1,0 +1,58 @@
+schema_version: 1
+policy:
+  default_allowed_licenses:
+    - MIT
+    - Apache-2.0
+    - BSD-2-Clause
+    - BSD-3-Clause
+    - ISC
+    - 0BSD
+    - Zlib
+    - public-domain
+  needs_review:
+    - MPL-2.0
+    - LGPL-2.1-only
+    - LGPL-3.0-only
+    - model-specific
+    - source-available
+    - Creative-Commons
+  blocked_without_written_approval:
+    - AGPL-3.0-only
+    - AGPL-3.0-or-later
+    - GPL-2.0-only
+    - GPL-3.0-only
+    - SSPL-1.0
+    - NOASSERTION
+    - non-commercial
+
+release_requirements:
+  exact_lockfile_scan: required
+  transitive_dependency_scan: required
+  lifecycle_script_review: required
+  native_binary_checksum: required
+  cyclonedx_sbom: required
+  third_party_notices: required
+  reviewer: null
+  approval_date: null
+
+entries:
+  - component: node-runtime
+    source: https://github.com/nodejs/node
+    purpose: local API runtime and built-in SQLite
+    status: development-approved_release-review-required
+    notes: Record exact redistributed runtime, bundled licenses, architecture, and checksum.
+  - component: nestjs-fastify-stack
+    source: npm-lockfile
+    purpose: loopback local API
+    status: development-approved_release-review-required
+    notes: Exact direct and transitive packages are controlled by pnpm-lock.yaml.
+  - component: pdf-parser-and-renderer
+    source: npm-lockfile
+    purpose: PDF intake and export
+    status: development-approved_security-review-required
+    notes: Treat every document as hostile input; verify parser license and transitive packages.
+  - component: ollama-runtime
+    source: https://github.com/ollama/ollama
+    purpose: optional local model provider
+    status: runtime-candidate_not-bundled
+    notes: Runtime license does not approve any model checkpoint or model redistribution.
