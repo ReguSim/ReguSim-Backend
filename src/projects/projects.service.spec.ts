@@ -60,6 +60,33 @@ describe('ProjectsService persistence', () => {
     expect(projects.workspace(created.id).auditEntries).toHaveLength(1);
   });
 
+  it('replays project creation globally for the same key and payload', () => {
+    const input = projectInput('Proyek Create Idempotent');
+
+    const first = projects.create(input, 'project-create-key-1');
+    const replay = projects.create(input, 'project-create-key-1');
+
+    expect(replay.id).toBe(first.id);
+    expect(databases.listProjectIds()).toEqual([first.id]);
+    expect(projects.workspace(first.id).auditEntries).toHaveLength(1);
+  });
+
+  it('rejects a reused project creation key with a different payload', () => {
+    projects.create(projectInput('Proyek Awal'), 'project-create-key-2');
+
+    expect(() => projects.create(projectInput('Proyek Berbeda'), 'project-create-key-2')).toThrow(
+      ConflictException,
+    );
+    expect(databases.listProjectIds()).toHaveLength(1);
+  });
+
+  it('rejects an invalid creation key before allocating a project directory', () => {
+    expect(() => projects.create(projectInput('Proyek Invalid'), 'invalid key')).toThrow(
+      ConflictException,
+    );
+    expect(databases.listProjectIds()).toEqual([]);
+  });
+
   it('keeps projects and their audit chains isolated', () => {
     const first = createProject(projects, 'Proyek Pertama');
     const second = createProject(projects, 'Proyek Kedua');
@@ -118,7 +145,10 @@ describe('ProjectsService persistence', () => {
     expect(() => projects.delete(created.id, crypto.randomUUID())).toThrow(ConflictException);
     expect(projects.get(created.id).id).toBe(created.id);
 
-    expect(projects.delete(created.id, created.id)).toEqual({ projectId: created.id, deleted: true });
+    expect(projects.delete(created.id, created.id)).toEqual({
+      projectId: created.id,
+      deleted: true,
+    });
     expect(() => projects.get(created.id)).toThrow(NotFoundException);
   });
 
@@ -129,13 +159,17 @@ describe('ProjectsService persistence', () => {
 });
 
 function createProject(projects: ProjectsService, name: string) {
-  return projects.create({
+  return projects.create(projectInput(name));
+}
+
+function projectInput(name: string) {
+  return {
     name,
     description: '',
     policyQuestion: 'Bagaimana kesiapan pemenuhan kewajiban pelaporan insiden?',
-    classification: 'public',
+    classification: 'public' as const,
     retentionDays: 180,
-  });
+  };
 }
 
 function restoreEnvironment(name: string, value: string | undefined): void {

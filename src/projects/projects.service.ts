@@ -18,10 +18,7 @@ import type {
   ProjectSummary,
   WorkspaceResponse,
 } from '../contracts/api-contract';
-import type {
-  createProjectSchema,
-  updateProjectSchema,
-} from '../domain/schemas';
+import type { createProjectSchema, updateProjectSchema } from '../domain/schemas';
 import { AuditService } from '../persistence/audit.service';
 import { DatabaseManagerService } from '../persistence/database-manager.service';
 import { EvidenceStateService } from '../persistence/evidence-state.service';
@@ -39,7 +36,20 @@ export class ProjectsService {
     private readonly evidenceState?: EvidenceStateService,
   ) {}
 
-  create(input: CreateProjectInput): ProjectSummary {
+  create(input: CreateProjectInput, idempotencyKey?: string): ProjectSummary {
+    if (idempotencyKey) {
+      validateIdempotencyKey(idempotencyKey);
+      const existing = this.findIdempotentProjectCreation(idempotencyKey);
+      if (existing) {
+        if (!sameProjectInput(existing, input)) {
+          throw new ConflictException({
+            code: 'IDEMPOTENCY_KEY_REUSED',
+            message: 'Idempotency key telah dipakai untuk payload project yang berbeda.',
+          });
+        }
+        return this.summary(existing);
+      }
+    }
     const id = randomUUID();
     const database = this.databases.createProjectDatabase(id);
     const now = new Date().toISOString();
@@ -55,12 +65,22 @@ export class ProjectsService {
       createdAt: now,
       updatedAt: now,
     };
-    database
-      .prepare(
-        `INSERT INTO projects(id, name, status, data_json, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-      )
-      .run(project.id, project.name, project.status, json(project), now, now);
+    transaction(database, () => {
+      database
+        .prepare(
+          `INSERT INTO projects(id, name, status, data_json, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        )
+        .run(project.id, project.name, project.status, json(project), now, now);
+      if (idempotencyKey) {
+        database
+          .prepare(
+            `INSERT INTO idempotency_keys(key, project_id, action, resource_id, created_at)
+             VALUES (?, ?, ?, ?, ?)`,
+          )
+          .run(idempotencyKey, id, 'project.create', id, now);
+      }
+    });
     this.audit.append(id, {
       action: 'project.created',
       objectType: 'project',
@@ -82,7 +102,10 @@ export class ProjectsService {
       projectId,
     );
     if (!project) {
-      throw new NotFoundException({ code: 'PROJECT_NOT_FOUND', message: 'Project tidak ditemukan.' });
+      throw new NotFoundException({
+        code: 'PROJECT_NOT_FOUND',
+        message: 'Project tidak ditemukan.',
+      });
     }
     return project;
   }
@@ -177,7 +200,8 @@ export class ProjectsService {
       assumptions: this.all<AssumptionEntry>(projectId, 'assumptions'),
       auditEntries: this.audit.list(projectId),
       evidenceSnapshot: latestSnapshot
-        ? this.evidenceState?.decorate(projectId, latestSnapshot) ?? normalizeEvidence(latestSnapshot)
+        ? (this.evidenceState?.decorate(projectId, latestSnapshot) ??
+          normalizeEvidence(latestSnapshot))
         : null,
       latestSimulationBatchId: latestBatch?.id ?? null,
     };
@@ -253,12 +277,52 @@ export class ProjectsService {
     };
   }
 
+  private findIdempotentProjectCreation(key: string): Project | null {
+    for (const projectId of this.databases.listProjectIds()) {
+      const database = this.databases.get(projectId);
+      const existing = database
+        .prepare(
+          `SELECT resource_id FROM idempotency_keys
+           WHERE key = ? AND action = 'project.create' AND project_id = ?`,
+        )
+        .get(key, projectId) as { resource_id: string } | undefined;
+      if (!existing) continue;
+      if (existing.resource_id !== projectId) {
+        throw new ConflictException({
+          code: 'IDEMPOTENCY_LEDGER_INVALID',
+          message: 'Ledger idempotency project tidak konsisten.',
+        });
+      }
+      return this.get(projectId);
+    }
+    return null;
+  }
+
   private all<T>(projectId: string, table: string): T[] {
     return readJsonRows<T>(
       this.databases.get(projectId),
       `SELECT data_json FROM ${table} WHERE project_id = ? ORDER BY created_at`,
       projectId,
     );
+  }
+}
+
+function sameProjectInput(project: Project, input: CreateProjectInput): boolean {
+  return (
+    project.name === input.name &&
+    project.description === input.description &&
+    project.policyQuestion === input.policyQuestion &&
+    project.classification === input.classification &&
+    project.retentionDays === input.retentionDays
+  );
+}
+
+function validateIdempotencyKey(key: string): void {
+  if (key.length > 200 || !/^[a-zA-Z0-9._:-]+$/.test(key)) {
+    throw new ConflictException({
+      code: 'INVALID_IDEMPOTENCY_KEY',
+      message: 'Idempotency key tidak valid.',
+    });
   }
 }
 

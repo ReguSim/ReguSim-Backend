@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Headers, Param, Patch, Post } from '@nestjs/common';
 import { envelope } from '../contracts/api-contract';
 import {
   createProjectSchema,
@@ -19,8 +19,8 @@ export class ProjectsController {
   }
 
   @Post()
-  create(@Body() body: unknown) {
-    return envelope(this.projects.create(parseSchema(createProjectSchema, body)));
+  create(@Headers('idempotency-key') idempotencyKey: string | undefined, @Body() body: unknown) {
+    return envelope(this.projects.create(parseSchema(createProjectSchema, body), idempotencyKey));
   }
 
   @Get(':projectId')
