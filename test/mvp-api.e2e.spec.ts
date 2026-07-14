@@ -13,6 +13,7 @@ import type {
   EvidenceSnapshotResponse,
   JobResponse,
   ProjectSummary,
+  RetrievalSearchResponse,
   ScenarioValidationResponse,
   SimulationBatchResponse,
   WorkspaceResponse,
@@ -140,6 +141,28 @@ describe('B2G MVP local API', () => {
     )
       .send({ reviewStatus: 'accepted', reviewerNote: 'Diverifikasi pada fixture sintetis.' })
       .expect(200);
+
+    const retrievalResponse = await authenticated(
+      request(app.getHttpServer()).post(`/projects/${projectId}/retrieval/search`),
+    )
+      .send({
+        text: 'laporan insiden material',
+        filters: { documentStatuses: ['ready'], candidateReviewStatuses: ['accepted'] },
+        semantic: true,
+        minimumEvidence: 1,
+      })
+      .expect(201);
+    const retrieval = responseData<RetrievalSearchResponse>(retrievalResponse);
+    expect(retrieval.answerability.sufficient).toBe(true);
+    expect(retrieval.results[0]?.passage.text).toContain('laporan insiden material');
+    expect(retrieval.degradations.map(({ code }) => code)).toContain('SEMANTIC_NOT_CONFIGURED');
+
+    const noAnswerResponse = await authenticated(
+      request(app.getHttpServer()).post(`/projects/${projectId}/retrieval/search`),
+    )
+      .send({ text: 'frasa bukti yang sama sekali tidak tersedia', semantic: false })
+      .expect(201);
+    expect(responseData<RetrievalSearchResponse>(noAnswerResponse).status).toBe('no_answer');
 
     workspace = await getWorkspace();
     const regulated = workspace.stakeholders[0]!;
