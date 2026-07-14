@@ -439,6 +439,19 @@ describe('B2G MVP local API', () => {
     const backup = responseData<BackupResponse>(backupResponse);
     expect(backup.includesSourceDocuments).toBe(true);
     expect(backup.sizeBytes).toBeGreaterThan(0);
+    const backupDownload = await authenticated(
+      request(app.getHttpServer()).get(backup.downloadPath),
+    )
+      .buffer(true)
+      .parse((response, callback) => {
+        const chunks: Buffer[] = [];
+        response.on('data', (chunk: Buffer) => chunks.push(chunk));
+        response.on('end', () => callback(null, Buffer.concat(chunks)));
+      })
+      .expect(200);
+    const backupPackageBytes = backupDownload.body as Buffer;
+    expect(backupDownload.headers['x-content-sha256']).toBe(backup.sha256);
+    expect(backupPackageBytes.length).toBe(backup.sizeBytes);
 
     const archivedResponse = await authenticated(
       request(app.getHttpServer()).post(`/projects/${projectId}/status`),
@@ -467,6 +480,35 @@ describe('B2G MVP local API', () => {
       ),
     ).expect(200);
     expect(responseData<ChatResponse>(reopenedChatResponse).messages).toHaveLength(2);
+
+    await authenticated(request(app.getHttpServer()).delete(`/projects/${projectId}`))
+      .send({ confirmProjectId: projectId })
+      .expect(200);
+    await authenticated(request(app.getHttpServer()).get(`/projects/${projectId}/workspace`)).expect(
+      404,
+    );
+    const importedResponse = await authenticated(
+      request(app.getHttpServer()).post('/backups/import'),
+    )
+      .set('x-content-sha256', backup.sha256)
+      .attach('backup', backupPackageBytes, {
+        filename: backup.filename,
+        contentType: backup.contentType,
+      })
+      .expect(201);
+    expect(responseData<ProjectSummary>(importedResponse).id).toBe(projectId);
+    const recovered = await getWorkspace();
+    expect(recovered.documents[0]?.originalName).toBe(filename);
+    expect(recovered.latestSimulationBatchId).toBe(started.id);
+    expect(recovered.auditEntries.some(({ action }) => action === 'project.backup_imported')).toBe(
+      true,
+    );
+    const recoveredChatResponse = await authenticated(
+      request(app.getHttpServer()).get(
+        `/simulations/${started.id}/entities/${regulated.id}/chat`,
+      ),
+    ).expect(200);
+    expect(responseData<ChatResponse>(recoveredChatResponse).messages).toHaveLength(2);
   }, 30_000);
 
   async function getWorkspace(): Promise<WorkspaceResponse> {
