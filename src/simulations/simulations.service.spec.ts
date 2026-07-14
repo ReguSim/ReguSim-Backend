@@ -33,6 +33,9 @@ describe('SimulationsService', () => {
       'simulation-request-1',
     );
     expect(replayedRequest.id).toBe(started.id);
+    expect(() =>
+      fixture.simulations.start(scenarioId, { runCount: 4, seed: 91_338 }, 'simulation-request-1'),
+    ).toThrow(ConflictException);
     expect(() => fixture.simulations.getResults(started.id)).toThrow(ConflictException);
 
     await fixture.simulations.waitForIdle(started.id);

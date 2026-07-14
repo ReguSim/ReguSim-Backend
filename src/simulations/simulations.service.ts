@@ -79,17 +79,19 @@ export class SimulationsService {
     const current = this.scenarios.getLatest(scenarioId);
     this.projects.assertMutable(current.projectId);
     const key = idempotencyKey ?? `internal:${randomUUID()}`;
+    const requestedRunCount = input.runCount ?? current.runCount;
+    const requestedSeed = input.seed ?? current.randomSeed;
     const result = this.projects.withIdempotency<IdempotentStartResult>(
       current.projectId,
-      `simulation.start:${scenarioId}`,
+      `simulation.start:${scenarioId}:v${current.version}:runs${requestedRunCount}:seed${requestedSeed}`,
       key,
       () => {
         const frozen = this.scenarios.freeze(scenarioId);
         const snapshot = this.scenarios.buildSnapshot(frozen);
         snapshot.scenario = {
           ...snapshot.scenario,
-          runCount: input.runCount ?? frozen.runCount,
-          randomSeed: input.seed ?? frozen.randomSeed,
+          runCount: requestedRunCount,
+          randomSeed: requestedSeed,
         };
         const batch = this.createBatch(snapshot);
         return { id: batch.id, value: { batch, created: true } };
