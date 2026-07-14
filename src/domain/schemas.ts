@@ -10,7 +10,11 @@ export const provenanceSchema = z
     note: z.string().trim().max(2_000).optional(),
     confidence: z.number().min(0).max(1).optional(),
   })
-  .strict();
+  .strict()
+  .refine((value) => value.kind !== 'evidence' || value.evidenceIds.length > 0, {
+    message: 'Provenance evidence memerlukan minimal satu evidence ID.',
+    path: ['evidenceIds'],
+  });
 
 export const distributionSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('fixed'), value: z.number().min(0).max(1) }).strict(),
@@ -186,6 +190,52 @@ export const relationshipSchema = z
   .refine((value) => value.sourceStakeholderId !== value.targetStakeholderId, {
     message: 'Relasi harus menghubungkan dua stakeholder berbeda.',
   });
+
+export const stakeholderObligationSchema = z
+  .object({
+    initialState: z.enum([
+      'not_assessed',
+      'assessing',
+      'clarification_requested',
+      'preparing',
+      'compliant',
+      'partially_compliant',
+      'delayed',
+      'objecting',
+      'non_compliant',
+      'exempt',
+    ]),
+    mandatoryPrerequisiteAssignmentIds: z.array(id).max(100).default([]),
+    exemptionConfirmed: z.boolean().default(false),
+    provenance: provenanceSchema,
+  })
+  .strict();
+
+export const obligationUpdateSchema = z
+  .object({
+    name: nonEmpty.max(500),
+    action: nonEmpty.max(2_000),
+    object: z.string().trim().max(2_000).nullable(),
+    trigger: z.string().trim().max(2_000).nullable(),
+    deadline: z.string().trim().max(500).nullable(),
+    exception: z.string().trim().max(2_000).nullable(),
+    sanctionOrConsequence: z.string().trim().max(2_000).nullable(),
+    provenance: provenanceSchema,
+  })
+  .strict();
+
+export const assumptionSchema = z
+  .object({
+    scopeType: z.enum(['stakeholder', 'relationship', 'scenario', 'rule', 'event']),
+    scopeId: nonEmpty.max(200),
+    key: nonEmpty.max(200),
+    distribution: distributionSchema,
+    provenance: provenanceSchema.refine((value) => value.kind !== 'evidence', {
+      message: 'Assumption harus berprovenance analyst, template, atau derived.',
+    }),
+    status: z.enum(['active', 'superseded', 'rejected']).default('active'),
+  })
+  .strict();
 
 export const scenarioEventSchema = z
   .object({

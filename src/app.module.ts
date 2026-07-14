@@ -9,6 +9,7 @@ import { JobsModule } from './jobs/jobs.module';
 import { DocumentsModule } from './documents/documents.module';
 import { AiModule } from './ai/ai.module';
 import { CompilerModule } from './compiler/compiler.module';
+import { StakeholdersModule } from './stakeholders/stakeholders.module';
 
 @Module({
   imports: [
@@ -18,6 +19,7 @@ import { CompilerModule } from './compiler/compiler.module';
     ProjectsModule,
     DocumentsModule,
     CompilerModule,
+    StakeholdersModule,
   ],
   controllers: [SystemController],
   providers: [
