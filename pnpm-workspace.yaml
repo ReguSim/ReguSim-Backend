@@ -1,0 +1,3 @@
+allowBuilds:
+  # Vitest/Vite compiler binary; no postinstall network access is permitted.
+  esbuild: true
