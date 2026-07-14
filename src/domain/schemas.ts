@@ -1,0 +1,225 @@
+import { z } from 'zod';
+
+const nonEmpty = z.string().trim().min(1);
+const id = z.string().uuid();
+
+export const provenanceSchema = z
+  .object({
+    kind: z.enum(['evidence', 'analyst', 'template', 'derived']),
+    evidenceIds: z.array(z.string()).default([]),
+    note: z.string().trim().max(2_000).optional(),
+    confidence: z.number().min(0).max(1).optional(),
+  })
+  .strict();
+
+export const distributionSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('fixed'), value: z.number().min(0).max(1) }).strict(),
+  z
+    .object({
+      type: z.literal('uniform'),
+      min: z.number().min(0).max(1),
+      max: z.number().min(0).max(1),
+    })
+    .strict()
+    .refine((value) => value.min <= value.max, 'min harus <= max'),
+  z
+    .object({
+      type: z.literal('triangular'),
+      min: z.number().min(0).max(1),
+      mode: z.number().min(0).max(1),
+      max: z.number().min(0).max(1),
+    })
+    .strict()
+    .refine((value) => value.min <= value.mode && value.mode <= value.max, {
+      message: 'min harus <= mode <= max',
+    }),
+  z
+    .object({
+      type: z.literal('categorical'),
+      values: z
+        .array(
+          z
+            .object({
+              value: z.number().min(0).max(1),
+              probability: z.number().min(0).max(1),
+            })
+            .strict(),
+        )
+        .min(1),
+    })
+    .strict()
+    .refine(
+      (value) => Math.abs(value.values.reduce((sum, entry) => sum + entry.probability, 0) - 1) < 1e-9,
+      { message: 'jumlah probability harus 1' },
+    ),
+]);
+
+export const createProjectSchema = z
+  .object({
+    name: nonEmpty.max(160),
+    description: z.string().trim().max(5_000).default(''),
+    policyQuestion: nonEmpty.max(3_000),
+    classification: z.enum(['public', 'internal', 'confidential', 'restricted']).default('public'),
+    retentionDays: z.number().int().min(1).max(3_650).nullable().default(null),
+  })
+  .strict();
+
+export const updateProjectSchema = createProjectSchema.partial().strict();
+
+export const updateDocumentMetadataSchema = z
+  .object({
+    issuer: z.string().trim().max(500).nullable().optional(),
+    title: z.string().trim().max(1_000).nullable().optional(),
+    number: z.string().trim().max(300).nullable().optional(),
+    publishedAt: z.string().date().nullable().optional(),
+    effectiveAt: z.string().date().nullable().optional(),
+    officialStatus: z.enum(['draft', 'official', 'unknown']).optional(),
+    version: nonEmpty.max(100).optional(),
+    language: nonEmpty.max(50).optional(),
+  })
+  .strict();
+
+export const reviewCandidateSchema = z
+  .object({
+    reviewStatus: z.enum(['accepted', 'rejected']),
+    reviewerNote: z.string().trim().max(2_000).nullable().default(null),
+    actorCandidate: nonEmpty.max(500).optional(),
+    action: nonEmpty.max(2_000).optional(),
+    object: z.string().trim().max(2_000).nullable().optional(),
+    trigger: z.string().trim().max(2_000).nullable().optional(),
+    deadline: z.string().trim().max(500).nullable().optional(),
+    exception: z.string().trim().max(2_000).nullable().optional(),
+    sanctionOrConsequence: z.string().trim().max(2_000).nullable().optional(),
+  })
+  .strict();
+
+export const stakeholderSchema = z
+  .object({
+    name: nonEmpty.max(500),
+    aliases: z.array(nonEmpty.max(500)).max(50).default([]),
+    type: nonEmpty.max(200).default('entitas'),
+    sector: z.string().trim().max(300).nullable().default(null),
+    jurisdiction: z.string().trim().max(300).nullable().default(null),
+    roles: z
+      .array(
+        z.enum([
+          'regulator',
+          'supervisor',
+          'implementer',
+          'regulated_entity',
+          'intermediary',
+          'dependency_provider',
+          'affected_group',
+        ]),
+      )
+      .min(1),
+    attributes: z
+      .array(
+        z
+          .object({
+            key: nonEmpty.max(200),
+            distribution: distributionSchema,
+            provenance: provenanceSchema,
+          })
+          .strict(),
+      )
+      .default([]),
+    provenance: provenanceSchema,
+  })
+  .strict();
+
+export const relationshipSchema = z
+  .object({
+    sourceStakeholderId: id,
+    targetStakeholderId: id,
+    type: z.enum([
+      'regulates',
+      'supervises',
+      'depends_on',
+      'supplies',
+      'reports_to',
+      'represents',
+      'affects',
+      'competes_with',
+      'shares_infrastructure_with',
+      'receives_service_from',
+    ]),
+    strength: distributionSchema,
+    bidirectional: z.boolean().default(false),
+    provenance: provenanceSchema,
+  })
+  .strict()
+  .refine((value) => value.sourceStakeholderId !== value.targetStakeholderId, {
+    message: 'Relasi harus menghubungkan dua stakeholder berbeda.',
+  });
+
+export const scenarioEventSchema = z
+  .object({
+    id: id.optional(),
+    atDay: z.number().int().min(0).max(36_500),
+    type: z.enum([
+      'regulation_published',
+      'consultation_opened',
+      'guidance_issued',
+      'deadline_approaching',
+      'effective_date_reached',
+      'enforcement_notice',
+      'sanction_applied',
+      'budget_approved',
+      'vendor_ready',
+      'vendor_delayed',
+      'system_failure',
+      'peer_adoption_signal',
+      'public_concern_signal',
+      'exemption_granted',
+      'external_shock',
+    ]),
+    sourceStakeholderId: id.nullable().default(null),
+    targetStakeholderIds: z.array(id).default([]),
+    targetObligationIds: z.array(id).default([]),
+    severity: distributionSchema.default({ type: 'fixed', value: 0.5 }),
+    payload: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()])).default({}),
+    provenance: provenanceSchema,
+  })
+  .strict();
+
+export const upsertScenarioSchema = z
+  .object({
+    name: nonEmpty.max(500),
+    policyObjective: nonEmpty.max(3_000),
+    startDate: z.string().date(),
+    horizonDays: z.number().int().min(1).max(3_650),
+    stakeholderIds: z.array(id).min(1),
+    obligationIds: z.array(id).min(1),
+    assignmentIds: z.array(id).min(1),
+    parameters: z.array(
+      z
+        .object({ key: nonEmpty.max(200), distribution: distributionSchema, provenance: provenanceSchema })
+        .strict(),
+    ),
+    events: z.array(scenarioEventSchema).max(1_000),
+    ruleSetVersion: nonEmpty.max(100).default('1.0.0'),
+    randomSeed: z.number().int().min(0).max(2_147_483_647),
+    runCount: z.number().int().min(1).max(1_000),
+    author: nonEmpty.max(300),
+  })
+  .strict();
+
+export const runSimulationSchema = z
+  .object({
+    runCount: z.number().int().min(1).max(1_000).optional(),
+    seed: z.number().int().min(0).max(2_147_483_647).optional(),
+  })
+  .strict();
+
+export const chatMessageSchema = z
+  .object({
+    message: nonEmpty.max(5_000),
+  })
+  .strict();
+
+export const restoreBackupSchema = z
+  .object({
+    backupId: z.string().regex(/^[a-zA-Z0-9_-]+$/),
+  })
+  .strict();
