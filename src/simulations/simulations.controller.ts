@@ -24,7 +24,11 @@ export class SimulationsController {
     @Body() body: unknown,
   ) {
     return envelope(
-      this.simulations.start(scenarioId, parseSchema(runSimulationSchema, body), idempotencyKey),
+      this.simulations.start(
+        scenarioId,
+        parseSchema(runSimulationSchema, body ?? {}),
+        idempotencyKey,
+      ),
     );
   }
 

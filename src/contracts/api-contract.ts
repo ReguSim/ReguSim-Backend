@@ -172,6 +172,31 @@ export interface ReportResponse {
   createdAt: string;
 }
 
+export type ReportRequest = Record<string, never>;
+
+export interface ChatRequest {
+  message: string;
+}
+
+export interface ExportProjectRequest {
+  simulationBatchId: string;
+  formats: Array<'markdown' | 'pdf'>;
+}
+
+export interface BackupRequest {
+  includeSourceDocuments: true;
+}
+
+export interface RestoreRequest {
+  backupId: string;
+}
+
+export interface DiagnosticsRequest {
+  projectId: string | null;
+  includeRawContent: boolean;
+  consent: boolean;
+}
+
 export interface ChatResponse {
   chatId: string;
   simulationBatchId: string;

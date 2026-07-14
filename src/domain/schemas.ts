@@ -297,14 +297,49 @@ export const runSimulationSchema = z
   })
   .strict();
 
+export const createReportSchema = z.object({}).strict();
+
 export const chatMessageSchema = z
   .object({
     message: nonEmpty.max(5_000),
   })
   .strict();
 
-export const restoreBackupSchema = z
+export const exportProjectSchema = z
   .object({
-    backupId: z.string().regex(/^[a-zA-Z0-9_-]+$/),
+    simulationBatchId: id,
+    formats: z
+      .array(z.enum(['markdown', 'pdf']))
+      .min(1)
+      .max(2)
+      .default(['markdown', 'pdf']),
+  })
+  .strict()
+  .refine((value) => new Set(value.formats).size === value.formats.length, {
+    message: 'Format export tidak boleh duplikat.',
+    path: ['formats'],
+  });
+
+export const createBackupSchema = z
+  .object({
+    includeSourceDocuments: z.literal(true).default(true),
   })
   .strict();
+
+export const restoreBackupSchema = z
+  .object({
+    backupId: id,
+  })
+  .strict();
+
+export const createDiagnosticsSchema = z
+  .object({
+    projectId: id.nullable().default(null),
+    includeRawContent: z.boolean().default(false),
+    consent: z.boolean().default(false),
+  })
+  .strict()
+  .refine((value) => !value.includeRawContent || value.consent, {
+    message: 'Raw content hanya dapat disertakan setelah consent eksplisit.',
+    path: ['consent'],
+  });
