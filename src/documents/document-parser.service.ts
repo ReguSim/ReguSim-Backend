@@ -157,7 +157,7 @@ function structurePassages(pages: PageText[]): ParsedPassage[] {
       passages.push({
         ordinal: passages.length,
         text,
-        hierarchy: [...hierarchy],
+        hierarchy: hierarchy.filter((entry): entry is string => entry !== undefined),
         anchor: {
           page: page.page,
           section: hierarchy.at(-1) ?? null,
