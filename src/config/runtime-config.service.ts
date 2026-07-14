@@ -15,6 +15,7 @@ export class RuntimeConfigService {
   readonly maxFileBytes: number;
   readonly ollamaUrl: string;
   readonly ollamaModel: string | null;
+  readonly ollamaEmbeddingModel: string | null;
 
   constructor() {
     this.mode = parseMode(process.env.NODE_ENV);
@@ -32,8 +33,10 @@ export class RuntimeConfigService {
       'REGUSIM_MAX_FILE_BYTES',
     );
     this.allowedOrigins = new Set(
-      (process.env.REGUSIM_ALLOWED_ORIGINS ??
-        'http://127.0.0.1:1420,http://localhost:1420,http://tauri.localhost,tauri://localhost')
+      (
+        process.env.REGUSIM_ALLOWED_ORIGINS ??
+        'http://127.0.0.1:1420,http://localhost:1420,http://tauri.localhost,tauri://localhost'
+      )
         .split(',')
         .map((value) => value.trim())
         .filter(Boolean),
@@ -43,6 +46,7 @@ export class RuntimeConfigService {
       process.env.REGUSIM_OLLAMA_URL ?? 'http://127.0.0.1:11434',
     );
     this.ollamaModel = process.env.REGUSIM_OLLAMA_MODEL?.trim() || null;
+    this.ollamaEmbeddingModel = process.env.REGUSIM_OLLAMA_EMBEDDING_MODEL?.trim() || null;
   }
 
   private resolveSessionToken(): string {
