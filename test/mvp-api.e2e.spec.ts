@@ -436,6 +436,9 @@ describe('B2G MVP local API', () => {
       expect(Number.isSafeInteger(outlier.seed)).toBe(true);
     }
 
+    await authenticated(
+      request(app.getHttpServer()).get(`/simulations/${started.id}/reports`),
+    ).expect(404);
     const reportResponse = await authenticated(
       request(app.getHttpServer()).post(`/simulations/${started.id}/reports`),
     )
@@ -447,6 +450,10 @@ describe('B2G MVP local API', () => {
     expect(report.structured.limitations.length).toBeGreaterThan(0);
     expect(report.markdown).toContain('# Draft RIA');
     expect(report.markdown).toContain('## Limitations');
+    const latestReportResponse = await authenticated(
+      request(app.getHttpServer()).get(`/simulations/${started.id}/reports`),
+    ).expect(200);
+    expect(responseData<ReportResponse>(latestReportResponse).id).toBe(report.id);
 
     const exportedResponse = await authenticated(
       request(app.getHttpServer()).post(`/projects/${projectId}/export`),
