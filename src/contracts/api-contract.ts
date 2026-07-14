@@ -356,9 +356,52 @@ export interface ChatMessageResponse {
   role: 'user' | 'assistant';
   content: string;
   evidenceIds: string[];
+  /**
+   * Resolvable regulatory-source anchors captured with the message. These are
+   * intentionally independent from compiler candidates because retrieval may
+   * cite any passage in the frozen document set.
+   */
+  evidenceAnchors: ChatEvidenceAnchorResponse[];
+  /** Simulation trace provenance is not regulatory evidence and is rendered separately. */
+  traceReferences: ChatTraceReferenceResponse[];
   limitation: string | null;
   modelManifest: { provider: string; model: string; version: string } | null;
   createdAt: string;
+}
+
+export interface ChatEvidenceAnchorResponse {
+  passageId: string;
+  documentTitle: string;
+  sourceAnchor: {
+    documentId: string;
+    page: number | null;
+    section: string | null;
+    paragraph: number;
+    startOffset: number;
+    endOffset: number;
+    excerpt: string;
+  };
+}
+
+export interface ChatTraceReferenceResponse {
+  traceId: string;
+  runIndex: number;
+  outlier: boolean;
+  seed: number;
+  stakeholderId: string;
+  obligationId: string;
+  before: ObligationState;
+  after: ObligationState;
+  eventId: string;
+  eventType: string;
+  simulationDay: number;
+  ruleId: string;
+  ruleSetVersion: string;
+  reasonCode: string;
+  sampledValue: number | null;
+  transitionProbability: number;
+  regulatoryEvidenceIds: string[];
+  assumptionIds: string[];
 }
 
 export interface ExportArtifactResponse {

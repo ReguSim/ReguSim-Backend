@@ -7,6 +7,8 @@ import {
 } from '../../test/fixtures/application-slice';
 import { ModelGatewayService } from '../ai/model-gateway.service';
 import { RuntimeConfigService } from '../config/runtime-config.service';
+import type { Passage } from '../domain/model';
+import { json } from '../persistence/json-store';
 import type { EmbeddingProvider } from '../retrieval/embedding-provider';
 import { ExactVectorIndex } from '../retrieval/exact-vector-index';
 import { RetrievalService } from '../retrieval/retrieval.service';
@@ -69,8 +71,59 @@ describe('ChatsService', () => {
     expect(chats.get(simulationId, fixture.ids.stakeholderId)).toEqual(first);
   });
 
+  it('persists resolvable non-candidate evidence and bounded rule/seed trace provenance', async () => {
+    const passage = seedNonCandidatePassage(fixture);
+    const database = fixture.databases.get(fixture.ids.projectId);
+    expect(
+      database
+        .prepare('SELECT COUNT(*) AS count FROM compiler_candidates WHERE passage_id = ?')
+        .get(passage.id),
+    ).toEqual({ count: 0 });
+
+    const scenarioBefore = fixture.scenarios.getLatest(scenarioId);
+    const resultsBefore = fixture.simulations.getResults(simulationId);
+    const traceBefore = fixture.simulations.getTrace(simulationId, 0);
+    const response = await chats.send(
+      simulationId,
+      fixture.ids.stakeholderId,
+      'kesiapan log pelaporan insiden',
+    );
+    const assistant = response.messages[1]!;
+
+    expect(assistant.evidenceIds).toContain(passage.id);
+    expect(assistant.evidenceAnchors).toContainEqual({
+      passageId: passage.id,
+      documentTitle: 'Ketentuan Pelaporan Insiden Sintetis',
+      sourceAnchor: passage.anchor,
+    });
+    expect(assistant.traceReferences.length).toBeGreaterThan(0);
+    expect(assistant.traceReferences.length).toBeLessThanOrEqual(8);
+    expect(assistant.traceReferences[0]).toMatchObject({
+      runIndex: 0,
+      seed: expect.any(Number),
+      ruleId: expect.any(String),
+    });
+    expect(
+      assistant.traceReferences[0]!.sampledValue === null ||
+        typeof assistant.traceReferences[0]!.sampledValue === 'number',
+    ).toBe(true);
+    expect(assistant.content).toContain(`\`${assistant.traceReferences[0]!.traceId}\``);
+    expect(assistant.content).toContain(`\`${assistant.traceReferences[0]!.ruleId}\``);
+    expect(assistant.content).toContain(`seed ${assistant.traceReferences[0]!.seed}`);
+    expect(assistant.content).toContain('bukan regulatory evidence');
+
+    expect(fixture.scenarios.getLatest(scenarioId)).toEqual(scenarioBefore);
+    expect(fixture.simulations.getResults(simulationId)).toEqual(resultsBefore);
+    expect(fixture.simulations.getTrace(simulationId, 0)).toEqual(traceBefore);
+
+    fixture.databases.close(fixture.ids.projectId);
+    expect(chats.get(simulationId, fixture.ids.stakeholderId)).toEqual(response);
+  });
+
   it('redirects what-if questions without mutating the frozen scenario', async () => {
-    const versionBefore = fixture.scenarios.getLatest(scenarioId).version;
+    const scenarioBefore = fixture.scenarios.getLatest(scenarioId);
+    const resultsBefore = fixture.simulations.getResults(simulationId);
+    const traceBefore = fixture.simulations.getTrace(simulationId, 0);
     const response = await chats.send(
       simulationId,
       fixture.ids.stakeholderId,
@@ -79,9 +132,53 @@ describe('ChatsService', () => {
 
     expect(response.messages[1]?.limitation).toContain('scenario version baru');
     expect(response.messages[1]?.content).toContain('Batch lama tidak diubah');
-    expect(fixture.scenarios.getLatest(scenarioId).version).toBe(versionBefore);
+    expect(fixture.scenarios.getLatest(scenarioId)).toEqual(scenarioBefore);
+    expect(fixture.simulations.getResults(simulationId)).toEqual(resultsBefore);
+    expect(fixture.simulations.getTrace(simulationId, 0)).toEqual(traceBefore);
   });
 });
+
+function seedNonCandidatePassage(fixture: ApplicationSliceFixture): Passage {
+  const passage: Passage = {
+    id: randomUUID(),
+    projectId: fixture.ids.projectId,
+    documentId: fixture.ids.documentId,
+    ordinal: 0,
+    text: 'Ketentuan pendukung mewajibkan kesiapan log untuk pelaporan insiden.',
+    hierarchy: ['Lampiran', 'Kesiapan operasional'],
+    anchor: {
+      documentId: fixture.ids.documentId,
+      page: null,
+      section: 'Lampiran Kesiapan Operasional',
+      paragraph: 4,
+      startOffset: 0,
+      endOffset: 72,
+      excerpt: 'Ketentuan pendukung mewajibkan kesiapan log untuk pelaporan insiden.',
+    },
+  };
+  const database = fixture.databases.get(fixture.ids.projectId);
+  database
+    .prepare(
+      `INSERT INTO passages(
+         id, project_id, document_id, ordinal, text, hierarchy_json, anchor_json
+       ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      passage.id,
+      passage.projectId,
+      passage.documentId,
+      passage.ordinal,
+      passage.text,
+      json(passage.hierarchy),
+      json(passage.anchor),
+    );
+  database
+    .prepare(
+      'INSERT INTO passages_fts(passage_id, document_id, text, hierarchy) VALUES (?, ?, ?, ?)',
+    )
+    .run(passage.id, passage.documentId, passage.text, passage.hierarchy.join(' > '));
+  return passage;
+}
 
 class DisabledEmbeddingProvider implements EmbeddingProvider {
   isConfigured(): boolean {

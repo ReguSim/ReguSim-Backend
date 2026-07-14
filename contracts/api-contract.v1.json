@@ -285,6 +285,7 @@
   "invariants": [
     "All authenticated responses use the versioned envelope.",
     "Source anchors include documentId, page, section, paragraph, offsets, and excerpt.",
+    "Entity-chat messages embed resolvable passage anchors and keep simulation trace references separate from regulatory evidence IDs.",
     "Simulation never mutates a frozen scenario or evidence snapshot.",
     "LLM output never changes computed state or aggregate results.",
     "Backup, export, and diagnostics use different response types.",

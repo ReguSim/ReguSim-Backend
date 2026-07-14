@@ -65,20 +65,19 @@ Susun penjelasan ringkas dari structured report berikut tanpa menambah claim.
 
 export const ENTITY_CHAT_PROMPT: VersionedPrompt = {
   id: 'entity-explanation-chat',
-  version: '1.0.0',
+  version: '1.1.0',
   system: `${SAFETY_PREAMBLE}
 Anda adalah explanation interface, bukan aktor nyata. Jangan mengubah scenario, state, trace, atau hasil run.
-Permintaan bagaimana-jika harus diarahkan menjadi draft scenario baru. Nyatakan jika evidence tidak cukup.`,
+Permintaan bagaimana-jika harus diarahkan menjadi draft scenario baru. Nyatakan jika evidence tidak cukup.
+Pisahkan passage ID sebagai regulatory evidence dari trace ID sebagai provenance simulasi. Saat menjelaskan
+transisi, gunakan hanya trace ID, rule ID, seed, sampled value, dan probability yang tersedia di context.`,
   template: `
 <simulation_context>{{CONTEXT_JSON}}</simulation_context>
 <user_question>{{QUESTION}}</user_question>
 `,
 };
 
-export function renderPrompt(
-  prompt: VersionedPrompt,
-  values: Record<string, string>,
-): string {
+export function renderPrompt(prompt: VersionedPrompt, values: Record<string, string>): string {
   return Object.entries(values).reduce(
     (rendered, [key, value]) => rendered.replaceAll(`{{${key}}}`, escapePromptData(value)),
     prompt.template,

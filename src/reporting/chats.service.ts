@@ -4,8 +4,10 @@ import { z } from 'zod';
 import { ModelGatewayService } from '../ai/model-gateway.service';
 import { ENTITY_CHAT_PROMPT, renderPrompt } from '../ai/prompts';
 import type {
+  ChatEvidenceAnchorResponse,
   ChatMessageResponse,
   ChatResponse,
+  ChatTraceReferenceResponse,
   SimulationResultsResponse,
 } from '../contracts/api-contract';
 import type { SimulationSnapshot, Stakeholder } from '../domain/model';
@@ -20,6 +22,7 @@ const explanationSchema = z
   .object({
     answer: z.string().trim().min(1).max(8_000),
     evidenceIds: z.array(z.string().uuid()).max(50),
+    traceIds: z.array(z.string().uuid()).max(8),
     limitation: z.string().trim().max(2_000).nullable(),
     whatIfDetected: z.boolean(),
   })
@@ -28,9 +31,29 @@ const explanationSchema = z
 interface Explanation {
   answer: string;
   evidenceIds: string[];
+  evidenceAnchors: ChatEvidenceAnchorResponse[];
+  traceReferences: ChatTraceReferenceResponse[];
   limitation: string;
   modelManifest: ChatMessageResponse['modelManifest'];
 }
+
+interface ExplanationTraceContext {
+  runs: Array<{
+    runIndex: number;
+    seed: number;
+    outlier: boolean;
+    complete: boolean;
+    truncatedReason: string | null;
+    delayedCount: number;
+    nonCompliantCount: number;
+    transitionCount: number;
+    transitionTraceIds: string[];
+  }>;
+  references: ChatTraceReferenceResponse[];
+}
+
+const MAX_TRACE_RUNS = 3;
+const MAX_TRACE_REFERENCES = 8;
 
 @Injectable()
 export class ChatsService {
@@ -69,7 +92,6 @@ export class ChatsService {
       text: question,
       filters: {
         documentIds: snapshot.scenario.selectedDocumentIds,
-        stakeholderIds: [stakeholderId],
       },
       relationshipExpansionHops: 1,
       semantic: true,
@@ -77,11 +99,13 @@ export class ChatsService {
       minimumEvidence: 1,
     });
     const current = this.get(simulationId, stakeholderId);
+    const traceContext = this.traceContext(results, stakeholderId);
     const explanation = await this.explain(
       question,
       stakeholder,
       results,
       retrieval,
+      traceContext,
       current.messages.slice(-10),
     );
     const now = Date.now();
@@ -90,6 +114,8 @@ export class ChatsService {
       role: 'user',
       content: question,
       evidenceIds: [],
+      evidenceAnchors: [],
+      traceReferences: [],
       limitation: null,
       modelManifest: null,
       createdAt: new Date(now).toISOString(),
@@ -99,6 +125,8 @@ export class ChatsService {
       role: 'assistant',
       content: explanation.answer,
       evidenceIds: explanation.evidenceIds,
+      evidenceAnchors: explanation.evidenceAnchors,
+      traceReferences: explanation.traceReferences,
       limitation: explanation.limitation,
       modelManifest: explanation.modelManifest,
       createdAt: new Date(now + 1).toISOString(),
@@ -118,7 +146,14 @@ export class ChatsService {
             `INSERT INTO chats(id, project_id, batch_id, stakeholder_id, created_at, updated_at)
              VALUES (?, ?, ?, ?, ?, ?)`,
           )
-          .run(id, results.projectId, simulationId, stakeholderId, userMessage.createdAt, assistantMessage.createdAt);
+          .run(
+            id,
+            results.projectId,
+            simulationId,
+            stakeholderId,
+            userMessage.createdAt,
+            assistantMessage.createdAt,
+          );
       }
       const insert = database.prepare(
         `INSERT INTO chat_messages(id, chat_id, role, data_json, created_at)
@@ -145,6 +180,7 @@ export class ChatsService {
         simulationBatchId: simulationId,
         stakeholderId,
         evidenceCount: assistantMessage.evidenceIds.length,
+        traceReferenceCount: assistantMessage.traceReferences.length,
         provider: assistantMessage.modelManifest?.provider ?? 'deterministic-fallback',
       },
     });
@@ -156,6 +192,7 @@ export class ChatsService {
     stakeholder: Stakeholder,
     results: SimulationResultsResponse,
     retrieval: HybridRetrievalResponse,
+    traceContext: ExplanationTraceContext,
     history: ChatMessageResponse[],
   ): Promise<Explanation> {
     const reaction = results.reactions.find((entry) => entry.stakeholderId === stakeholder.id)!;
@@ -178,6 +215,8 @@ export class ChatsService {
         excerpt: hit.passage.text.slice(0, 1_000),
       })),
       evidenceAnswerability: retrieval.answerability,
+      traceRuns: traceContext.runs,
+      transitionTraceContext: traceContext.references,
       recentHistory: history.map((message) => ({ role: message.role, content: message.content })),
     };
     const generated = await this.model.generateStructured(
@@ -190,23 +229,29 @@ export class ChatsService {
       results.seedBase,
     );
     const allowedEvidence = new Set(retrieval.evidenceIds);
+    const allowedTraceIds = new Set(traceContext.references.map(({ traceId }) => traceId));
     if (
       generated &&
       generated.value.evidenceIds.every((id) => allowedEvidence.has(id)) &&
+      generated.value.traceIds.every((id) => allowedTraceIds.has(id)) &&
       (!retrieval.answerability.sufficient || generated.value.evidenceIds.length > 0)
     ) {
+      const evidenceIds = unique(generated.value.evidenceIds);
+      const traceIds = new Set(unique(generated.value.traceIds));
       return {
         answer: whatIf
           ? `${generated.value.answer}\n\nPermintaan ini tidak dijalankan pada batch lama; buat draft scenario baru untuk mengujinya.`
           : generated.value.answer,
-        evidenceIds: unique(generated.value.evidenceIds),
+        evidenceIds,
+        evidenceAnchors: selectEvidenceAnchors(retrieval, evidenceIds),
+        traceReferences: traceContext.references.filter(({ traceId }) => traceIds.has(traceId)),
         limitation: whatIf
           ? whatIfLimitation()
-          : generated.value.limitation ?? explanationLimitation(),
+          : (generated.value.limitation ?? explanationLimitation()),
         modelManifest: generated.manifest,
       };
     }
-    return fallbackExplanation(question, stakeholder, results, retrieval, whatIf);
+    return fallbackExplanation(question, stakeholder, results, retrieval, traceContext, whatIf);
   }
 
   private messages(projectId: string, chatId: string): ChatMessageResponse[] {
@@ -216,7 +261,67 @@ export class ChatsService {
        WHERE chat_id = ? ORDER BY created_at,
        CASE role WHEN 'user' THEN 0 ELSE 1 END, id`,
       chatId,
-    );
+    ).map((message) => ({
+      ...message,
+      evidenceAnchors: message.evidenceAnchors ?? [],
+      traceReferences: message.traceReferences ?? [],
+    }));
+  }
+
+  private traceContext(
+    results: SimulationResultsResponse,
+    stakeholderId: string,
+  ): ExplanationTraceContext {
+    const outlierIndices = new Set(results.traces.outlierRuns.map(({ runIndex }) => runIndex));
+    const firstRunIndex = results.traces.runs[0]?.runIndex;
+    const runIndices = uniqueNumbers([
+      ...(firstRunIndex === undefined ? [] : [firstRunIndex]),
+      ...results.traces.outlierRuns.map(({ runIndex }) => runIndex),
+    ]).slice(0, MAX_TRACE_RUNS);
+    const summaries = new Map(results.traces.runs.map((summary) => [summary.runIndex, summary]));
+    const references: ChatTraceReferenceResponse[] = [];
+    const runs: ExplanationTraceContext['runs'] = [];
+    for (const runIndex of runIndices) {
+      const summary = summaries.get(runIndex);
+      if (!summary) continue;
+      const trace = this.simulations.getTrace(results.id, runIndex);
+      const remaining = MAX_TRACE_REFERENCES - references.length;
+      const selected = selectStakeholderTransitions(trace.transitions, stakeholderId, remaining);
+      const runReferences = selected.map((transition): ChatTraceReferenceResponse => ({
+        traceId: transition.id,
+        runIndex,
+        outlier: outlierIndices.has(runIndex),
+        seed: trace.seed,
+        stakeholderId: transition.stakeholderId,
+        obligationId: transition.obligationId,
+        before: transition.before,
+        after: transition.after,
+        eventId: transition.eventId,
+        eventType: transition.eventType,
+        simulationDay: transition.simulationDay,
+        ruleId: transition.ruleId,
+        ruleSetVersion: transition.ruleSetVersion,
+        reasonCode: transition.reasonCode,
+        sampledValue: transition.sampledValue,
+        transitionProbability: transition.transitionProbability,
+        regulatoryEvidenceIds: unique(transition.evidenceIds),
+        assumptionIds: unique(transition.assumptionIds),
+      }));
+      references.push(...runReferences);
+      runs.push({
+        runIndex,
+        seed: trace.seed,
+        outlier: outlierIndices.has(runIndex),
+        complete: trace.complete,
+        truncatedReason: trace.truncatedReason,
+        delayedCount: summary.delayedCount,
+        nonCompliantCount: summary.nonCompliantCount,
+        transitionCount: summary.transitionCount,
+        transitionTraceIds: runReferences.map(({ traceId }) => traceId),
+      });
+      if (references.length >= MAX_TRACE_REFERENCES) break;
+    }
+    return { runs, references };
   }
 
   private stakeholder(snapshot: SimulationSnapshot, stakeholderId: string): Stakeholder {
@@ -236,12 +341,11 @@ function fallbackExplanation(
   stakeholder: Stakeholder,
   results: SimulationResultsResponse,
   retrieval: HybridRetrievalResponse,
+  traceContext: ExplanationTraceContext,
   whatIf: boolean,
 ): Explanation {
   const reaction = results.reactions.find((entry) => entry.stakeholderId === stakeholder.id)!;
-  const obligations = results.obligations.filter(
-    (entry) => entry.stakeholderId === stakeholder.id,
-  );
+  const obligations = results.obligations.filter((entry) => entry.stakeholderId === stakeholder.id);
   const lines = [
     `${stakeholder.name} memiliki stance modeled **${reaction.stance}** pada batch ini.`,
     `Risiko delayed/non-compliant modeled ${percent(reaction.modeledRisk)} dan readiness modeled ${percent(reaction.modeledReadiness)}.`,
@@ -258,6 +362,16 @@ function fallbackExplanation(
       `Evidence yang ditemukan: ${retrieval.evidenceIds.map((id) => `\`${id}\``).join(', ')}.`,
     );
   }
+  const transition = traceContext.references[0];
+  if (transition) {
+    const sampled =
+      transition.sampledValue === null
+        ? 'tanpa sampled value (transisi deterministik)'
+        : `sampled value ${transition.sampledValue.toFixed(3)}`;
+    lines.push(
+      `Trace simulasi \`${transition.traceId}\` (run ${transition.runIndex}${transition.outlier ? ', outlier' : ''}, seed ${transition.seed}) menerapkan rule \`${transition.ruleId}\` dari ${transition.before} ke ${transition.after}; ${sampled} pada transition probability ${percent(transition.transitionProbability)}. Trace ID ini adalah provenance simulasi, bukan regulatory evidence.`,
+    );
+  }
   if (whatIf) {
     lines.push(
       `Pertanyaan “${question.slice(0, 200)}” adalah what-if. Batch lama tidak diubah; buat draft scenario baru lalu validasi dan jalankan ulang.`,
@@ -266,9 +380,48 @@ function fallbackExplanation(
   return {
     answer: lines.join('\n\n'),
     evidenceIds: retrieval.evidenceIds.slice(0, 50),
+    evidenceAnchors: selectEvidenceAnchors(retrieval, retrieval.evidenceIds.slice(0, 50)),
+    traceReferences: traceContext.references,
     limitation: whatIf ? whatIfLimitation() : explanationLimitation(),
     modelManifest: null,
   };
+}
+
+function selectEvidenceAnchors(
+  retrieval: HybridRetrievalResponse,
+  evidenceIds: string[],
+): ChatEvidenceAnchorResponse[] {
+  const selected = new Set(evidenceIds);
+  return retrieval.results
+    .filter(({ passage }) => selected.has(passage.id))
+    .map(({ passage, document }) => ({
+      passageId: passage.id,
+      documentTitle: document.title ?? document.originalName,
+      sourceAnchor: structuredClone(passage.anchor),
+    }));
+}
+
+function selectStakeholderTransitions<
+  T extends { id: string; stakeholderId: string; after: string; simulationDay: number },
+>(transitions: T[], stakeholderId: string, limit: number): T[] {
+  if (limit <= 0) return [];
+  const criticalStates = new Set(['delayed', 'objecting', 'non_compliant']);
+  return transitions
+    .filter((transition) => transition.stakeholderId === stakeholderId)
+    .sort((left, right) => {
+      const criticalDifference =
+        Number(criticalStates.has(right.after)) - Number(criticalStates.has(left.after));
+      return (
+        criticalDifference ||
+        left.simulationDay - right.simulationDay ||
+        left.id.localeCompare(right.id)
+      );
+    })
+    .slice(0, limit);
+}
+
+function uniqueNumbers(values: number[]): number[] {
+  return [...new Set(values)];
 }
 
 function isWhatIf(question: string): boolean {
