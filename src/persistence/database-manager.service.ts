@@ -1,7 +1,6 @@
 import { Injectable, NotFoundException, type OnModuleDestroy } from '@nestjs/common';
 import { DatabaseSync } from 'node:sqlite';
 import {
-  copyFileSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -158,10 +157,11 @@ export class DatabaseManagerService implements OnModuleDestroy {
     if (!isNew && existsSync(this.databasePath(projectId)) && statSync(this.databasePath(projectId)).size > 0) {
       const backupDirectory = this.projectSubpath(projectId, 'backups');
       mkdirSync(backupDirectory, { recursive: true });
-      copyFileSync(
-        this.databasePath(projectId),
-        join(backupDirectory, `pre-migration-v${userVersion.user_version}-${Date.now()}.sqlite`),
-      );
+      database
+        .prepare('VACUUM INTO ?')
+        .run(
+          join(backupDirectory, `pre-migration-v${userVersion.user_version}-${Date.now()}.sqlite`),
+        );
     }
     for (const migration of pending) {
       database.exec('BEGIN IMMEDIATE');
