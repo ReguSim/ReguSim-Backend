@@ -21,6 +21,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
+    "evaluate:gold-set": "tsx scripts/evaluate-gold-set.ts",
     "smoke:start": "tsx scripts/smoke-production-start.ts",
     "verify": "pnpm lint && pnpm typecheck && pnpm test && pnpm build && pnpm smoke:start"
   },
