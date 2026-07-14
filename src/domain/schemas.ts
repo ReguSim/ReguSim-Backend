@@ -66,6 +66,14 @@ export const createProjectSchema = z
 
 export const updateProjectSchema = createProjectSchema.partial().strict();
 
+export const projectStatusSchema = z
+  .object({ status: z.enum(['active', 'archived']) })
+  .strict();
+
+export const deleteProjectSchema = z
+  .object({ confirmProjectId: id })
+  .strict();
+
 export const updateDocumentMetadataSchema = z
   .object({
     issuer: z.string().trim().max(500).nullable().optional(),

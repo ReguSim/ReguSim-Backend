@@ -3,8 +3,11 @@ import { APP_GUARD } from '@nestjs/core';
 import { LocalApiGuard } from './common/local-api.guard';
 import { RuntimeConfigService } from './config/runtime-config.service';
 import { SystemController } from './system/system.controller';
+import { PersistenceModule } from './persistence/persistence.module';
+import { ProjectsModule } from './projects/projects.module';
 
 @Module({
+  imports: [PersistenceModule, ProjectsModule],
   controllers: [SystemController],
   providers: [
     RuntimeConfigService,

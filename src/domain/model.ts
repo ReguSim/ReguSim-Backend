@@ -430,6 +430,33 @@ export interface ReportClaim {
   assumptionKeys: string[];
 }
 
+export interface AssumptionEntry {
+  id: Id;
+  projectId: Id;
+  scopeType: 'stakeholder' | 'relationship' | 'scenario' | 'rule' | 'event';
+  scopeId: Id;
+  key: string;
+  distribution: Distribution;
+  provenance: Provenance;
+  status: 'active' | 'superseded' | 'rejected';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AuditEntry {
+  id: Id;
+  projectId: Id;
+  action: string;
+  objectType: string;
+  objectId: Id | null;
+  beforeHash: string | null;
+  afterHash: string | null;
+  previousEntryHash: string | null;
+  entryHash: string;
+  details: Record<string, string | number | boolean | null>;
+  createdAt: string;
+}
+
 export const DEFAULT_RULE_SET: RuleSet = {
   id: 'regusim-baseline-v1',
   version: '1.0.0',

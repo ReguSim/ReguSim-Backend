@@ -1,6 +1,8 @@
 import type {
   CompilerCandidate,
   DocumentRecord,
+  AssumptionEntry,
+  AuditEntry,
   Obligation,
   Project,
   Relationship,
@@ -69,7 +71,10 @@ export interface WorkspaceResponse {
   assignments: StakeholderObligation[];
   scenarios: Scenario[];
   jobs: JobResponse[];
+  assumptions: AssumptionEntry[];
+  auditEntries: AuditEntry[];
   evidenceSnapshot: EvidenceSnapshotResponse | null;
+  latestSimulationBatchId: string | null;
 }
 
 export type JobType =
