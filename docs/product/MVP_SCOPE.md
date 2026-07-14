@@ -19,7 +19,7 @@ ReguSim NewGen Core is a single-user, offline/local-first desktop decision-suppo
 11. Generate evidence-linked entity reactions and structured RIA content without changing computed results.
 12. Use read-only entity chat grounded in the immutable snapshot, trace, evidence, and persistent conversation history.
 13. Export Markdown and PDF.
-14. Close/reopen the project and chat, then back up and restore the internal project format.
+14. Close/reopen the project and chat, create a verified portable backup, restore locally, and recover a deleted project by importing that package.
 
 ## Core acceptance rules
 
@@ -37,10 +37,10 @@ ReguSim NewGen Core is a single-user, offline/local-first desktop decision-suppo
 ## Explicit backlog
 
 - A/B scenario comparison and common-random-number comparison UI;
-- formal sensitivity OAT/rank-correlation/tornado modules;
+- rank-correlation/tornado sensitivity modules and A/B sensitivity comparison UI; bounded one-at-a-time sensitivity is implemented in Core;
 - regulation version diff and conflict checker;
 - DOCX input/export and JSON evidence export;
-- automated OCR, encrypted projects, generalized project transfer, and automated signed offline updates;
+- automated OCR, encrypted projects, project merge/cross-version migration beyond the supported portable backup format, and automated signed offline updates;
 - validated agency/institution context packs;
 - multi-user/RBAC, SSO, central templates, managed deployment, and institutional audit integration;
 - Virtual Townhall, compliance cost estimator, and portfolio view;
@@ -48,7 +48,7 @@ ReguSim NewGen Core is a single-user, offline/local-first desktop decision-suppo
 
 ## Scope interpretations
 
-- Basic driver and bottleneck summaries computed directly from run traces are Core; formal sensitivity analysis remains backlog.
+- Basic driver/bottleneck summaries and bounded one-at-a-time sensitivity with common seed sequences are Core. Rank-correlation, tornado visualization, and policy A/B comparison remain backlog.
 - A scenario may have immutable versions and a draft counterfactual, but the MVP has only one active simulation configuration and no A/B comparison screen.
-- Backup/restore supports ReguSim's verified internal backup; generalized import/export for controlled transfer remains backlog.
+- Backup/restore supports a checksummed single-file ReguSim package, in-place restore by backup ID, and collision-safe import after project deletion. Project merge, arbitrary archive import, and unsupported cross-version migration remain backlog.
 - PDF scan-only detection and warning are Core; OCR generation is not.

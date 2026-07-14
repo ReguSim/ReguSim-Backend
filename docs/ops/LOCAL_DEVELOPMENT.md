@@ -13,7 +13,7 @@ Dokumen ini menjelaskan cara menjalankan local API ReguSim NewGen untuk pengemba
 
 - Windows 10/11 64-bit untuk reference pilot; pengembangan backend dapat dilakukan pada platform Node yang didukung.
 - Node.js `>=22.13.0`; gunakan versi yang sama dengan release manifest untuk hasil release yang dapat direproduksi.
-- pnpm `>=10`.
+- pnpm `11.7.0` sesuai field `packageManager` repository; engine floor tetap `>=10`, tetapi verification candidate memakai versi yang dipin.
 - Git.
 - Ruang tulis untuk `REGUSIM_DATA_DIR`.
 - Ollama bersifat opsional untuk deterministic-development flow. Model live harus melalui model gate.
@@ -98,18 +98,18 @@ Jangan mencetak object header atau token saat menyimpan bukti smoke test.
 
 ## Environment variables
 
-| Variable | Mode/default | Aturan operasional |
-|---|---|---|
-| `NODE_ENV` | `development` bila kosong | Nilai yang dikenali: `development`, `test`, `production`. |
-| `REGUSIM_SESSION_TOKEN` | wajib di production | Acak, minimal 32 karakter, ephemeral, disuntikkan Tauri, tidak ditulis ke disk/log. |
-| `REGUSIM_LOCAL_TOKEN` | wajib di development | Minimal 16 karakter; hanya browser development/test, tidak boleh dikirim sebagai credential production. |
-| `REGUSIM_HOST` | `127.0.0.1` | Nilai lain ditolak. |
-| `REGUSIM_PORT` | `43123` | Integer `1024..65535`; release desktop dapat memilih port melalui bootstrap. |
-| `REGUSIM_DATA_DIR` | `./runtime-data` | Gunakan path lokal yang hak akses dan retention-nya dikontrol institusi. |
-| `REGUSIM_ALLOWED_ORIGINS` | origin Vite/Tauri yang dikenal | Daftar exact origin dipisah koma; wildcard dilarang. |
-| `REGUSIM_MAX_FILE_BYTES` | 50 MiB | Integer `1..250 MiB`; batas lain seperti page/time tetap wajib diuji pada parser. |
-| `REGUSIM_OLLAMA_URL` | `http://127.0.0.1:11434` | Harus HTTP loopback; cloud endpoint tidak diterima sebagai default. |
-| `REGUSIM_OLLAMA_MODEL` | kosong | Exact model yang telah disetujui; kosong berarti deterministic fallback/degraded runtime. |
+| Variable                  | Mode/default                   | Aturan operasional                                                                                      |
+| ------------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------- |
+| `NODE_ENV`                | `development` bila kosong      | Nilai yang dikenali: `development`, `test`, `production`.                                               |
+| `REGUSIM_SESSION_TOKEN`   | wajib di production            | Acak, minimal 32 karakter, ephemeral, disuntikkan Tauri, tidak ditulis ke disk/log.                     |
+| `REGUSIM_LOCAL_TOKEN`     | wajib di development           | Minimal 16 karakter; hanya browser development/test, tidak boleh dikirim sebagai credential production. |
+| `REGUSIM_HOST`            | `127.0.0.1`                    | Nilai lain ditolak.                                                                                     |
+| `REGUSIM_PORT`            | `43123`                        | Integer `1024..65535`; release desktop dapat memilih port melalui bootstrap.                            |
+| `REGUSIM_DATA_DIR`        | `./runtime-data`               | Gunakan path lokal yang hak akses dan retention-nya dikontrol institusi.                                |
+| `REGUSIM_ALLOWED_ORIGINS` | origin Vite/Tauri yang dikenal | Daftar exact origin dipisah koma; wildcard dilarang.                                                    |
+| `REGUSIM_MAX_FILE_BYTES`  | 50 MiB                         | Integer `1..250 MiB`; batas lain seperti page/time tetap wajib diuji pada parser.                       |
+| `REGUSIM_OLLAMA_URL`      | `http://127.0.0.1:11434`       | Harus HTTP loopback; cloud endpoint tidak diterima sebagai default.                                     |
+| `REGUSIM_OLLAMA_MODEL`    | kosong                         | Exact model yang telah disetujui; kosong berarti deterministic fallback/degraded runtime.               |
 
 ## Perintah kualitas
 
@@ -122,7 +122,7 @@ pnpm build
 pnpm verify
 ```
 
-`pnpm verify` menjalankan lint, typecheck, unit test, dan build. Coverage bukan pengganti test E2E, security, migration, recovery, live-model, atau packaged-desktop.
+`pnpm verify` menjalankan lint, typecheck, seluruh Vitest (termasuk API E2E), build, dan production startup smoke. `pnpm test:coverage` tetap perintah terpisah. Automated repository checks bukan pengganti packaged security/offline test, live-model evaluation, atau human/external gate.
 
 ## Menutup proses dan membersihkan data development
 
@@ -132,15 +132,16 @@ Hentikan API dengan `Ctrl+C` dan tunggu shutdown selesai sebelum memindahkan dat
 
 ## Troubleshooting ringkas
 
-| Gejala | Pemeriksaan |
-|---|---|
-| Startup menolak token | Pastikan token dev minimal 16 karakter atau token production minimal 32 karakter sesuai mode. |
-| Startup menolak host/Ollama | Gunakan loopback persis; backend sengaja menolak bind/URL nonlokal. |
-| Port sudah dipakai | Pilih port loopback lain dan sinkronkan bootstrap/frontend. Jangan beralih ke `0.0.0.0`. |
-| Runtime `degraded` | Ini normal tanpa model yang disetujui. Periksa Ollama, exact model, dan model registry sebelum menyebut live AI. |
-| Origin ditolak | Tambahkan exact development origin secara sadar; jangan memakai wildcard. |
-| FTS5 tidak tersedia | Catat runtime Node/SQLite dan hentikan lexical indexing; jangan diam-diam menurunkan kualitas retrieval. |
-| Test/build lulus tetapi desktop gagal | Backend build tidak membuktikan Tauri sidecar packaging. Jalankan release gate pada clean Windows reference device. |
+| Gejala                                | Pemeriksaan                                                                                                                                                                                                               |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Startup menolak token                 | Pastikan token dev minimal 16 karakter atau token production minimal 32 karakter sesuai mode.                                                                                                                             |
+| Startup menolak host/Ollama           | Gunakan loopback persis; backend sengaja menolak bind/URL nonlokal.                                                                                                                                                       |
+| Port sudah dipakai                    | Pilih port loopback lain dan sinkronkan bootstrap/frontend. Jangan beralih ke `0.0.0.0`.                                                                                                                                  |
+| Data directory terkunci               | Pastikan tidak ada instance backend hidup yang memakai `REGUSIM_DATA_DIR` sama. Lock stale hanya direklamasi setelah identitas proses/start-time dinilai tidak aktif; jangan menghapus lock instance hidup secara manual. |
+| Runtime `degraded`                    | Ini normal tanpa model yang disetujui. Periksa Ollama, exact model, dan model registry sebelum menyebut live AI.                                                                                                          |
+| Origin ditolak                        | Tambahkan exact development origin secara sadar; jangan memakai wildcard.                                                                                                                                                 |
+| FTS5 tidak tersedia                   | Catat runtime Node/SQLite dan hentikan lexical indexing; jangan diam-diam menurunkan kualitas retrieval.                                                                                                                  |
+| Test/build lulus tetapi desktop gagal | Backend build tidak membuktikan Tauri sidecar packaging. Jalankan release gate pada clean Windows reference device.                                                                                                       |
 
 ## Referensi
 

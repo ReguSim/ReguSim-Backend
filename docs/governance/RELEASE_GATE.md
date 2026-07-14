@@ -2,6 +2,10 @@
 
 Do not mark an item complete without the named evidence. Code existence alone is insufficient.
 
+## Automated development snapshot — 14 July 2026
+
+The backend repository currently passes ESLint, TypeScript type-check, 23 test files/102 tests, Nest production build, and a loopback production-start smoke. Automated API evidence covers the deterministic MD-fixture flow, including compiler review, stakeholder edits, retrieval degraded mode, snapshot, simulation/replay/sensitivity, RIA/export download, persistent chat, diagnostic download, portable backup, delete/import, and chat recovery. These results do not close the unchecked release boxes below: PDF/TXT/scan-only matrices, approved live-model behavior, real frontend-to-backend desktop E2E, packaged/offline/no-egress verification, release-bundle artifacts, and human/external approvals remain open.
+
 ## Repository and legal
 
 - [ ] Fresh frontend/backend repositories and clean-room records — evidence: Git history and provenance review.

@@ -40,6 +40,8 @@ Dokumen diperlakukan sebagai data tak tepercaya. Instruksi di dalam PDF/TXT/MD t
 - URL Ollama dibatasi ke loopback HTTP.
 - Token header diredaksi dari logger Fastify.
 - Body dan multipart file memiliki size limit.
+- Satu data directory hanya boleh dimiliki satu backend hidup; startup memakai process/start-time lock dan menolak instance kedua.
+- Portable backup memakai ceiling 250 MiB, per-file checksum, strict manifest, collision-safe staging, serta atomic install; oversized package gagal tertutup.
 - API memakai security headers dan menolak proxy trust.
 - Runtime melaporkan no-telemetry posture; tidak ada cloud model sebagai default.
 - External input divalidasi pada boundary; simulation core tidak menerima keputusan state dari LLM.
@@ -62,23 +64,23 @@ Kontrol di atas tetap harus dibuktikan dengan integration/security test pada exa
 
 ## Threat register
 
-| Threat | Existing/design control | Residual risk dan tindakan operator |
-|---|---|---|
-| Process lokal lain memanggil API | Loopback, ephemeral token, exact origin | Malware dengan akses ke process/OS profile dapat mencuri token. Gunakan managed device dan least privilege. |
-| Backend terekspos jaringan | Host hard-coded `127.0.0.1`; non-loopback ditolak | Firewall/OS compromise tetap mungkin. Verifikasi listener pada packaged artifact. |
-| Malicious/corrupt/oversized PDF | Type/size/schema checks; parser isolation/limits wajib | Parser zero-day atau decompression bomb tetap mungkin. Gunakan dokumen resmi dan endpoint protection; fuzz/security test. |
-| Prompt injection di dokumen | Document-as-data policy, schema output, minimal read-only model context | Model masih dapat mengikuti instruksi jahat. Analyst review dan deterministic validator tetap wajib. |
-| Path traversal/zip-slip saat import/restore | Canonical path + safe staging extraction wajib | Implementasi salah dapat menulis keluar project. Negative tests harus menjadi release evidence. |
-| Resource exhaustion | Upload/event/horizon/run bounds dan cooperative cancel | Perangkat dapat tetap lambat. Gunakan preflight, job isolation, disk/RAM monitoring, dan reference benchmark. |
-| Raw data bocor lewat log/diagnostic | Token redaction; raw content excluded by default | Error/library dapat menulis konten tak sengaja. Inspect logs dan diagnostic pada release; consent tidak menghapus kebutuhan minimisasi. |
-| Backup/export dicuri | Institution-controlled storage/retention | Core belum menjanjikan encryption-at-rest. Gunakan disk/media encryption dan transfer policy institusi. |
-| Fake/tampered installer | Signature, signed manifest, checksum, controlled distribution | User dapat mengabaikan warning atau memakai key yang bocor. Lindungi signing key dan ajarkan verifikasi. |
-| Dependency/model supply-chain compromise | Frozen lockfile, approvals, SBOM, exact model hash | Scanner tidak menemukan semua serangan; manual provenance and incident response tetap perlu. |
-| Model/runtime melakukan network egress | Loopback-only adapter, offline test, no cloud default | Ollama/model/plugin yang salah konfigurasi dapat berbeda. Uji actual process/network pada artifact. |
-| Database/audit diubah pengguna lokal | SQLite constraints, hashes/audit chain | Admin/perangkat owner dapat mengubah binary/file. Audit bersifat tamper-evident terbatas, bukan tamper-proof. |
-| Data lama tetap di backup/SSD | Retention/delete inventory | Secure erase SSD absolut tidak dijamin; salinan institusi di luar app tetap ada. |
-| Salah versi regulasi/evidence | Hash, version, source anchor, frozen snapshot | Official source dapat berubah atau metadata salah. Human source/version review wajib. |
-| Hasil simulasi dianggap prediksi/keputusan | Assumption/provenance/limitation labels | Pengguna masih dapat salah menafsirkan. Training, UX comprehension, domain review, dan claim gate wajib. |
+| Threat                                      | Existing/design control                                                 | Residual risk dan tindakan operator                                                                                                     |
+| ------------------------------------------- | ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| Process lokal lain memanggil API            | Loopback, ephemeral token, exact origin                                 | Malware dengan akses ke process/OS profile dapat mencuri token. Gunakan managed device dan least privilege.                             |
+| Backend terekspos jaringan                  | Host hard-coded `127.0.0.1`; non-loopback ditolak                       | Firewall/OS compromise tetap mungkin. Verifikasi listener pada packaged artifact.                                                       |
+| Malicious/corrupt/oversized PDF             | Type/size/schema checks; parser isolation/limits wajib                  | Parser zero-day atau decompression bomb tetap mungkin. Gunakan dokumen resmi dan endpoint protection; fuzz/security test.               |
+| Prompt injection di dokumen                 | Document-as-data policy, schema output, minimal read-only model context | Model masih dapat mengikuti instruksi jahat. Analyst review dan deterministic validator tetap wajib.                                    |
+| Path traversal/zip-slip saat import/restore | Canonical path + safe staging extraction wajib                          | Implementasi salah dapat menulis keluar project. Negative tests harus menjadi release evidence.                                         |
+| Resource exhaustion                         | Upload/event/horizon/run bounds dan cooperative cancel                  | Perangkat dapat tetap lambat. Gunakan preflight, job isolation, disk/RAM monitoring, dan reference benchmark.                           |
+| Raw data bocor lewat log/diagnostic         | Token redaction; raw content excluded by default                        | Error/library dapat menulis konten tak sengaja. Inspect logs dan diagnostic pada release; consent tidak menghapus kebutuhan minimisasi. |
+| Backup/export dicuri                        | Institution-controlled storage/retention                                | Core belum menjanjikan encryption-at-rest. Gunakan disk/media encryption dan transfer policy institusi.                                 |
+| Fake/tampered installer                     | Signature, signed manifest, checksum, controlled distribution           | User dapat mengabaikan warning atau memakai key yang bocor. Lindungi signing key dan ajarkan verifikasi.                                |
+| Dependency/model supply-chain compromise    | Frozen lockfile, approvals, SBOM, exact model hash                      | Scanner tidak menemukan semua serangan; manual provenance and incident response tetap perlu.                                            |
+| Model/runtime melakukan network egress      | Loopback-only adapter, offline test, no cloud default                   | Ollama/model/plugin yang salah konfigurasi dapat berbeda. Uji actual process/network pada artifact.                                     |
+| Database/audit diubah pengguna lokal        | SQLite constraints, hashes/audit chain                                  | Admin/perangkat owner dapat mengubah binary/file. Audit bersifat tamper-evident terbatas, bukan tamper-proof.                           |
+| Data lama tetap di backup/SSD               | Retention/delete inventory                                              | Secure erase SSD absolut tidak dijamin; salinan institusi di luar app tetap ada.                                                        |
+| Salah versi regulasi/evidence               | Hash, version, source anchor, frozen snapshot                           | Official source dapat berubah atau metadata salah. Human source/version review wajib.                                                   |
+| Hasil simulasi dianggap prediksi/keputusan  | Assumption/provenance/limitation labels                                 | Pengguna masih dapat salah menafsirkan. Training, UX comprehension, domain review, dan claim gate wajib.                                |
 
 ## Secrets dan credential
 
@@ -101,6 +103,7 @@ Diagnostic bundle:
 - daftar redaction dicatat;
 - inclusion raw content membutuhkan explicit consent, alasan, scope, retention, dan saluran transfer yang disetujui;
 - operator memeriksa bundle sebelum meninggalkan perangkat;
+- download memakai scoped authenticated path serta verifikasi size/checksum sebelum stream;
 - diagnostic bukan backup.
 
 ## Offline/no-egress verification

@@ -10,9 +10,11 @@ Development happens on the `dev` branch. Release-ready changes are promoted to `
 
 This is a development implementation of the Core MVP. A passing backend build is not evidence of a signed, legally cleared, domain-validated, or production-ready desktop release. Canonical acceptance evidence is tracked in `docs/governance/RELEASE_GATE.md`.
 
+Backend verification snapshot on 14 July 2026: ESLint, TypeScript type-check, 23 test files/102 tests, Nest production build, and loopback production-start smoke passed. The API E2E covers the deterministic fallback flow through intake, compiler review, model editing, retrieval, evidence freeze, simulation, RIA/export, entity chat, diagnostics, backup download, deletion, portable import, reopen, and chat recovery. This does not prove live-model quality, frontend-to-real-backend desktop E2E, packaging, offline/no-egress behavior, or any external gate.
+
 ## Quick start
 
-Requirements: Node.js `>=22.13.0` and pnpm `>=10`.
+Requirements: Node.js `>=22.13.0` and the repository-pinned pnpm `11.7.0` (declared in `packageManager`; pnpm `>=10` remains the engine floor).
 
 ```powershell
 pnpm install --frozen-lockfile

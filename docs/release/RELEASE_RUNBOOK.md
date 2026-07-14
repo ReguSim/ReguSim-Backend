@@ -17,15 +17,15 @@ Frontend dan backend berada di dua repository. Breaking contract change membutuh
 
 ## Peran minimum
 
-| Peran | Tanggung jawab |
-|---|---|
-| Release owner | Membekukan scope, version, kedua SHA, checklist, evidence index, dan go/no-go |
-| Engineering reviewer | Build/test, contract/schema, migration/recovery, performance, packaging |
-| Security/supply-chain reviewer | Threat controls, scan, SBOM, notices, checksum, signature verification |
-| Model approver | Exact checkpoint, license, Bahasa Indonesia evaluation, hardware, data behavior |
-| Domain reviewer | Extraction, rule, direction, evidence, limitation, dan safe wording |
-| UX/research owner | Intended-user usability evidence dan comprehension |
-| Legal/counsel | Independent rebuild/proprietary distribution, licenses, privacy/data use |
+| Peran                          | Tanggung jawab                                                                  |
+| ------------------------------ | ------------------------------------------------------------------------------- |
+| Release owner                  | Membekukan scope, version, kedua SHA, checklist, evidence index, dan go/no-go   |
+| Engineering reviewer           | Build/test, contract/schema, migration/recovery, performance, packaging         |
+| Security/supply-chain reviewer | Threat controls, scan, SBOM, notices, checksum, signature verification          |
+| Model approver                 | Exact checkpoint, license, Bahasa Indonesia evaluation, hardware, data behavior |
+| Domain reviewer                | Extraction, rule, direction, evidence, limitation, dan safe wording             |
+| UX/research owner              | Intended-user usability evidence dan comprehension                              |
+| Legal/counsel                  | Independent rebuild/proprietary distribution, licenses, privacy/data use        |
 
 Satu orang dapat menjalankan beberapa aktivitas development, tetapi tidak boleh mengarang sign-off eksternal.
 
@@ -54,7 +54,7 @@ Pada clean checkout masing-masing repository:
 pnpm install --frozen-lockfile
 ```
 
-Tidak boleh ada perubahan lockfile setelah install. Catat Node, pnpm, Rust, Cargo, OS, architecture, WebView2, MSVC/Windows SDK, dan SQLite version yang benar-benar digunakan.
+Gunakan pnpm yang dipin oleh field `packageManager` masing-masing repository (backend saat ini `pnpm@11.7.0`). Tidak boleh ada perubahan lockfile setelah install. Catat Node, pnpm, Rust, Cargo, OS, architecture, WebView2, MSVC/Windows SDK, dan SQLite version yang benar-benar digunakan.
 
 Ikuti `docs/release/SUPPLY_CHAIN.md` untuk lisensi, vulnerability review, SBOM, model, asset, dan notices.
 
@@ -109,7 +109,7 @@ Gunakan dokumen publik/nonrahasia yang mempunyai text layer:
 8. report + Markdown/PDF export;
 9. entity chat + citation/limitation;
 10. close/reopen + continue chat;
-11. backup + restore + integrity verification;
+11. backup + authenticated portable download + in-place restore + delete/import disaster recovery + integrity verification;
 12. diagnostic bundle with raw content disabled.
 
 Ulangi dengan network disconnected/observed. Simpan log, video, manifest, checksums, dan network observation yang telah diredaksi. Exact seed/input harus dapat replay ke canonical hash yang sama.
@@ -166,16 +166,16 @@ Tanpa approved certificate/private key, istilah yang boleh dipakai hanya **unsig
 
 ## 9. External gates
 
-| Gate | Evidence penutup | Jika belum ada |
-|---|---|---|
-| Exact live model/Ollama | Model registry lengkap, license/redistribution approval, hash, Bahasa Indonesia evaluation, live extraction/chat E2E | Sebut deterministic fallback/degraded; jangan klaim live-AI E2E |
-| Proprietary/legal | Written qualified-counsel decision atas rebuild, dependency/model/asset, deployment, dan notices | Jangan distribusikan/nyatakan legally cleared |
-| Domain | Signed review extraction, rule weight, direction/rationale, limitations pada use case pilot | Sebut awaiting domain validation |
-| Usability | Intended-user/domain-proxy task report dengan completion/error/comprehension | Sebut awaiting usability validation |
-| Institutional privacy/security | Data flow, retention, device, backup, incident, UU PDP/security questionnaire approval | Batasi pilot ke dokumen publik/nonrahasia |
-| Rust/MSVC packaging | Exact toolchain + successful clean-machine Tauri build/E2E | Backend/web build saja; packaged desktop unverified |
-| Code signing | Approved certificate/key + platform verification | Sebut unsigned/signing-ready, bukan signed |
-| Measured impact | Partner baseline dan pilot report | Gunakan projected/to-be-measured, bukan achieved savings/risk reduction |
+| Gate                           | Evidence penutup                                                                                                     | Jika belum ada                                                          |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| Exact live model/Ollama        | Model registry lengkap, license/redistribution approval, hash, Bahasa Indonesia evaluation, live extraction/chat E2E | Sebut deterministic fallback/degraded; jangan klaim live-AI E2E         |
+| Proprietary/legal              | Written qualified-counsel decision atas rebuild, dependency/model/asset, deployment, dan notices                     | Jangan distribusikan/nyatakan legally cleared                           |
+| Domain                         | Signed review extraction, rule weight, direction/rationale, limitations pada use case pilot                          | Sebut awaiting domain validation                                        |
+| Usability                      | Intended-user/domain-proxy task report dengan completion/error/comprehension                                         | Sebut awaiting usability validation                                     |
+| Institutional privacy/security | Data flow, retention, device, backup, incident, UU PDP/security questionnaire approval                               | Batasi pilot ke dokumen publik/nonrahasia                               |
+| Rust/MSVC packaging            | Exact toolchain + successful clean-machine Tauri build/E2E                                                           | Backend/web build saja; packaged desktop unverified                     |
+| Code signing                   | Approved certificate/key + platform verification                                                                     | Sebut unsigned/signing-ready, bukan signed                              |
+| Measured impact                | Partner baseline dan pilot report                                                                                    | Gunakan projected/to-be-measured, bukan achieved savings/risk reduction |
 
 Pada workstation implementasi 14 Juli 2026, Rust/Cargo, MSVC signing toolchain/certificate, Ollama/model approval, legal sign-off, domain sign-off, dan usability study belum tersedia sebagai release evidence. Status harus diperbarui bila evidence baru benar-benar masuk.
 

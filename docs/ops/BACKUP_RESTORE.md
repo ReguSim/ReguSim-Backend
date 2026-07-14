@@ -1,12 +1,12 @@
 # Runbook Backup, Restore, Migration, dan Retention
 
-Backup ReguSim adalah artifact pemulihan project internal yang tervalidasi. Ia berbeda dari export laporan dan diagnostic bundle.
+Backup ReguSim adalah artifact pemulihan project tervalidasi. Format v1 menghasilkan satu file portable `.regusim-backup` untuk disimpan di luar project, sekaligus mempertahankan snapshot lokal untuk restore cepat. Ia berbeda dari export laporan dan diagnostic bundle.
 
-| Artifact | Tujuan | Isi yang diharapkan | Bukan untuk |
-|---|---|---|---|
-| Backup project | Memulihkan project ReguSim | Database, manifest, dan source document sesuai pilihan/manifest | Membaca laporan di luar aplikasi |
-| Export | Berbagi hasil analisis | Markdown/PDF dan checksum | Memulihkan state, chat, atau audit lengkap |
-| Diagnostic bundle | Dukungan teknis | Status runtime, versi, error yang telah diredaksi | Menjadi backup data atau membawa raw document tanpa consent |
+| Artifact          | Tujuan                                              | Isi yang diharapkan                                                      | Bukan untuk                                                 |
+| ----------------- | --------------------------------------------------- | ------------------------------------------------------------------------ | ----------------------------------------------------------- |
+| Backup project    | Restore lokal atau disaster recovery melalui import | Database, manifest, dan seluruh immutable source document pada format v1 | Membaca laporan di luar aplikasi                            |
+| Export            | Berbagi hasil analisis                              | Markdown/PDF dan checksum                                                | Memulihkan state, chat, atau audit lengkap                  |
+| Diagnostic bundle | Dukungan teknis                                     | Status runtime, versi, error yang telah diredaksi                        | Menjadi backup data atau membawa raw document tanpa consent |
 
 ## Prinsip keselamatan
 
@@ -19,32 +19,31 @@ Backup ReguSim adalah artifact pemulihan project internal yang tervalidasi. Ia b
 
 ## Struktur data yang dicakup
 
-Source of truth pilot adalah satu SQLite database per project, bersama source documents dan artifact project di bawah data directory. Manifest backup minimum harus mencatat:
+Source of truth pilot adalah satu SQLite database per project, bersama source documents dan artifact project di bawah data directory. Manifest format v1 yang diimplementasikan mencatat:
 
 - backup ID dan project ID;
 - waktu pembuatan dalam UTC;
-- application version dan API contract version;
 - schema version;
 - checksum database dan setiap file yang disertakan;
-- apakah source documents disertakan;
-- document hashes/evidence snapshot yang relevan;
-- ukuran artifact;
+- `includesSourceDocuments=true`;
+- nama dan ukuran database/source files;
 - format/backup version;
-- hasil integrity check;
-- compatibility/rollback status.
 
-Jangan klaim chat, source, vector, export, atau audit tercakup jika manifest tidak menyatakannya.
+Response API menambahkan nama file portable, content type, `downloadPath`, checksum dan ukuran seluruh package, schema version, serta waktu pembuatan. Application/API version, compatibility range, hasil integrity check, dan rollback status tetap wajib dicatat pada release/evidence manifest; jangan mengklaim field tersebut tertanam di manifest backup v1 bila belum ada.
+
+Seluruh SQLite project ikut dalam package, sehingga state compiler, stakeholder, scenario, run/trace, structured report, chat, dan audit dapat dipulihkan bersama source documents. File turunan di folder `exports`, `diagnostics`, dan backup lain tidak ikut dalam format v1; setelah disaster import, buat ulang Markdown/PDF atau diagnostic yang diperlukan. Jangan menyebut file turunan tersebut terpulihkan hanya karena metadata lama pernah ada di database.
 
 ## Membuat backup terverifikasi
 
 1. Pastikan project dapat dibuka dan tidak mempunyai import, compiler, simulation, export, atau migration job yang masih menulis.
 2. Catat project ID, app version, API contract version, schema version, dan data classification.
 3. Pilih **Project → Backup** pada desktop. Endpoint kontrak lokal yang sesuai adalah `POST /projects/:projectId/backup`; gunakan UI/typed client agar token dan schema request tetap benar.
-4. Pilih inclusion source documents secara eksplisit sesuai kebijakan institusi.
+4. Kirim `{ "includeSourceDocuments": true }`. Format v1 selalu memasukkan source documents; opsi mengecualikannya belum tersedia.
 5. Backend harus membuat SQLite-consistent snapshot/checkpoint, bukan sekadar menyalin file database yang aktif.
 6. Backend menjalankan integrity check dan hanya mengembalikan sukses setelah artifact serta manifest selesai ditulis.
-7. Simpan `filename`, `sha256`, `sizeBytes`, `schemaVersion`, `includesSourceDocuments`, dan `createdAt` dari response/audit entry.
-8. Pindahkan artifact hanya ke media/lokasi yang diizinkan, lalu hitung ulang checksum.
+7. Simpan `filename`, `downloadPath`, `sha256`, `sizeBytes`, `schemaVersion`, `includesSourceDocuments`, dan `createdAt` dari response/audit entry.
+8. Unduh bytes melalui authenticated `GET downloadPath`. Jangan menganggap folder snapshot internal sebagai file portable.
+9. Pindahkan artifact hanya ke media/lokasi yang diizinkan, lalu hitung ulang checksum.
 
 Contoh verifikasi checksum di Windows:
 
@@ -54,16 +53,28 @@ Get-FileHash -Algorithm SHA256 -LiteralPath 'D:\ReguSimBackups\nama-backup.regus
 
 Nilai harus sama dengan manifest/response. Checksum membuktikan integritas byte, bukan kerahasiaan, keaslian penerbit, atau ketiadaan malware.
 
-## Uji restore berkala
+## Restore lokal dan disaster recovery
 
 Backup belum terbukti berguna hanya karena file ada. Pada perangkat/lokasi test yang disetujui:
+
+### Restore lokal ke project yang masih ada
+
+Gunakan `POST /projects/:projectId/restore` dengan `{ "backupId": "..." }`. Backend menolak job aktif, membuat rollback backup terlebih dahulu, memindahkan state lama ke staging, memverifikasi SQLite/source documents, dan memulihkan state lama bila commit gagal. Flow ini memakai snapshot lokal; ia bukan import file dari media eksternal.
+
+### Import package setelah project hilang
+
+Gunakan authenticated multipart `POST /backups/import` dengan tepat satu file pada field `backup`. Header `x-content-sha256` bersifat opsional tetapi direkomendasikan. Implementasi memvalidasi magic bytes, manifest strict, schema version, ukuran/checksum database dan setiap source document, trailing bytes, SQLite integrity/foreign key, identitas project, serta path/filename. Project yang ID-nya masih ada tidak pernah ditimpa; operator harus menyelesaikan konflik secara eksplisit. Import ditulis ke sibling staging directory dan baru dipasang melalui atomic rename setelah seluruh pemeriksaan lulus.
+
+Format portable Core saat ini dibatasi 250 MiB untuk mencegah buffering tak terbatas. Backup creation dan import memakai ceiling yang sama dan gagal tertutup dengan code `BACKUP_TOO_LARGE`; tidak ada artifact sukses yang diterbitkan bila package melewati batas. Streaming package yang lebih besar memerlukan desain dan benchmark terpisah.
+
+### Checklist uji berkala
 
 1. Catat checksum artifact tanpa mengekstraknya secara manual.
 2. Pastikan versi aplikasi mendukung backup/schema tersebut.
 3. Buat backup project tujuan bila restore berpotensi memengaruhi data yang sudah ada.
-4. Pilih **Restore backup** dan pilih artifact melalui file picker aplikasi.
-5. Aplikasi memverifikasi format, path, checksum, manifest, schema compatibility, dan ruang disk sebelum menulis.
-6. Restore dilakukan ke staging/temporary location, migration dijalankan hanya jika didukung, lalu integrity check dan smoke test dijalankan.
+4. Untuk disaster recovery, hapus hanya project test setelah bytes portable dan checksum telah disimpan; lalu pilih file tersebut melalui UI import atau endpoint multipart.
+5. Aplikasi memverifikasi format, path, checksum, manifest, schema compatibility, dan batas ukuran sebelum menulis.
+6. Restore/import dilakukan ke staging/temporary location, migration dijalankan hanya jika didukung, lalu integrity check dan smoke test dijalankan.
 7. Aplikasi melakukan commit/rename atomik hanya setelah semua pemeriksaan lulus.
 8. Buka project hasil restore dan verifikasi:
    - metadata dan document hashes;
@@ -134,7 +145,7 @@ Jika aplikasi tidak dapat berjalan, hentikan seluruh proses ReguSim/Ollama yang 
 
 ## Evidence acceptance
 
-Recovery gate baru boleh ditandai selesai jika automated integration test dan uji packaged desktop membuktikan:
+Automated backend test saat ini membuktikan snapshot SQLite, checksum/tamper rejection, in-place rollback behavior, portable download, delete/import recovery, source preservation, dan persistent chat recovery pada fixture sintetis. Recovery release gate baru boleh ditandai selesai jika automated evidence tersebut **dan** uji packaged desktop membuktikan:
 
 - backup konsisten saat database memakai WAL;
 - checksum mismatch dan archive/path traversal ditolak;
