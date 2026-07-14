@@ -6,6 +6,7 @@ import { ConflictException, NotFoundException } from '@nestjs/common';
 import { RuntimeConfigService } from '../config/runtime-config.service';
 import { AuditService } from '../persistence/audit.service';
 import { DatabaseManagerService } from '../persistence/database-manager.service';
+import { CURRENT_SCHEMA_VERSION } from '../persistence/migrations';
 import { ProjectsService } from './projects.service';
 
 describe('ProjectsService persistence', () => {
@@ -49,6 +50,7 @@ describe('ProjectsService persistence', () => {
       scenarios: 0,
       simulations: 0,
     });
+    expect(created.schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
     expect(databases.listProjectIds()).toEqual([created.id]);
 
     databases.close(created.id);

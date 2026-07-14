@@ -26,6 +26,7 @@ import { AuditService } from '../persistence/audit.service';
 import { DatabaseManagerService } from '../persistence/database-manager.service';
 import { EvidenceStateService } from '../persistence/evidence-state.service';
 import { json, readJsonRow, readJsonRows, transaction } from '../persistence/json-store';
+import { CURRENT_SCHEMA_VERSION } from '../persistence/migrations';
 
 type CreateProjectInput = z.infer<typeof createProjectSchema>;
 type UpdateProjectInput = z.infer<typeof updateProjectSchema>;
@@ -50,7 +51,7 @@ export class ProjectsService {
       classification: input.classification,
       retentionDays: input.retentionDays,
       status: 'active',
-      schemaVersion: 1,
+      schemaVersion: CURRENT_SCHEMA_VERSION,
       createdAt: now,
       updatedAt: now,
     };
