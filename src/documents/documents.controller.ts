@@ -36,22 +36,18 @@ export class DocumentsController {
     @Headers('idempotency-key') idempotencyKey?: string,
   ) {
     if (request.isMultipart()) {
-      const jobs: DocumentImportBatchResponse['jobs'] = [];
+      const files: Array<{ filename: string; buffer: Buffer }> = [];
       let manifestBody: unknown = null;
-      let fileIndex = 0;
+      let manifestSeen = false;
       for await (const part of request.parts()) {
         if (part.type === 'file') {
-          const buffer = await part.toBuffer();
-          jobs.push(
-            this.documents.queueImport(
-              projectId,
-              part.filename,
-              buffer,
-              idempotencyKey ? `${idempotencyKey}:${fileIndex}` : undefined,
-            ),
-          );
-          fileIndex += 1;
-        } else if (part.fieldname === 'manifest' && typeof part.value === 'string') {
+          files.push({ filename: part.filename, buffer: await part.toBuffer() });
+        } else if (
+          part.fieldname === 'manifest' &&
+          typeof part.value === 'string' &&
+          !manifestSeen
+        ) {
+          manifestSeen = true;
           try {
             manifestBody = JSON.parse(part.value) as unknown;
           } catch {
@@ -60,21 +56,33 @@ export class DocumentsController {
               message: 'Field manifest bukan JSON yang valid.',
             });
           }
+        } else {
+          throw new BadRequestException({
+            code: 'UNEXPECTED_MULTIPART_PART',
+            message: 'Multipart hanya boleh memuat file dan satu field manifest.',
+          });
         }
       }
-      if (jobs.length === 0) {
+      if (files.length === 0) {
         throw new BadRequestException({
           code: 'FILE_REQUIRED',
           message: 'Multipart request tidak berisi file.',
         });
       }
-      const manifest =
-        manifestBody === null
-          ? null
-          : this.documents.applyManifest(
-              projectId,
-              parseSchema(documentManifestSchema, manifestBody),
-            );
+      const parsedManifest =
+        manifestBody === null ? null : parseSchema(documentManifestSchema, manifestBody);
+      this.documents.validateImportBatch(projectId, files);
+      const jobs: DocumentImportBatchResponse['jobs'] = files.map((file, fileIndex) =>
+        this.documents.queueImport(
+          projectId,
+          file.filename,
+          file.buffer,
+          idempotencyKey ? `${idempotencyKey}:${fileIndex}` : undefined,
+        ),
+      );
+      const manifest = parsedManifest
+        ? this.documents.applyManifest(projectId, parsedManifest)
+        : null;
       return envelope<DocumentImportBatchResponse>({ jobs, manifest });
     }
     const input = parseSchema(documentUploadSchema, request.body);

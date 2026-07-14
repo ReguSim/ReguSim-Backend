@@ -10,10 +10,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, extname, join } from 'node:path';
 import type { z } from 'zod';
 import type { DocumentKind, DocumentRecord, Passage } from '../domain/model';
-import type {
-  documentManifestSchema,
-  updateDocumentMetadataSchema,
-} from '../domain/schemas';
+import type { documentManifestSchema, updateDocumentMetadataSchema } from '../domain/schemas';
 import { RuntimeConfigService } from '../config/runtime-config.service';
 import { JobsService } from '../jobs/jobs.service';
 import { AuditService } from '../persistence/audit.service';
@@ -31,6 +28,11 @@ export interface DocumentSearchResult {
   rank: number;
 }
 
+export interface PendingDocumentUpload {
+  filename: string;
+  buffer: Buffer;
+}
+
 @Injectable()
 export class DocumentsService {
   constructor(
@@ -43,24 +45,8 @@ export class DocumentsService {
     private readonly evidenceState: EvidenceStateService,
   ) {}
 
-  queueImport(
-    projectId: string,
-    filename: string,
-    buffer: Buffer,
-    idempotencyKey?: string,
-  ) {
-    this.projects.assertMutable(projectId);
-    const safeName = validateFilename(filename);
-    const kind = kindFromFilename(safeName);
-    if (buffer.length === 0) {
-      throw new ConflictException({ code: 'EMPTY_DOCUMENT', message: 'File dokumen kosong.' });
-    }
-    if (buffer.length > this.config.maxFileBytes) {
-      throw new PayloadTooLargeException({
-        code: 'FILE_TOO_LARGE',
-        message: `Ukuran file melebihi batas ${this.config.maxFileBytes} byte.`,
-      });
-    }
+  queueImport(projectId: string, filename: string, buffer: Buffer, idempotencyKey?: string) {
+    const { safeName, kind } = this.validateImport(projectId, filename, buffer);
     const sha256 = createHash('sha256').update(buffer).digest('hex');
 
     return this.projects.withIdempotency(
@@ -88,6 +74,13 @@ export class DocumentsService {
       },
       (jobId) => this.jobs.get(jobId),
     );
+  }
+
+  validateImportBatch(projectId: string, uploads: PendingDocumentUpload[]): void {
+    this.projects.assertMutable(projectId);
+    for (const upload of uploads) {
+      this.validateImport(projectId, upload.filename, upload.buffer);
+    }
   }
 
   list(projectId: string): DocumentRecord[] {
@@ -173,7 +166,10 @@ export class DocumentsService {
       )
       .get(passageId, projectId) as PassageRow | undefined;
     if (!row) {
-      throw new NotFoundException({ code: 'PASSAGE_NOT_FOUND', message: 'Passage tidak ditemukan.' });
+      throw new NotFoundException({
+        code: 'PASSAGE_NOT_FOUND',
+        message: 'Passage tidak ditemukan.',
+      });
     }
     return mapPassage(row);
   }
@@ -254,6 +250,22 @@ export class DocumentsService {
     });
     this.evidenceState.invalidate(projectId, 'document_imported', document.id);
     return document;
+  }
+
+  private validateImport(projectId: string, filename: string, buffer: Buffer) {
+    this.projects.assertMutable(projectId);
+    const safeName = validateFilename(filename);
+    const kind = kindFromFilename(safeName);
+    if (buffer.length === 0) {
+      throw new ConflictException({ code: 'EMPTY_DOCUMENT', message: 'File dokumen kosong.' });
+    }
+    if (buffer.length > this.config.maxFileBytes) {
+      throw new PayloadTooLargeException({
+        code: 'FILE_TOO_LARGE',
+        message: `Ukuran file melebihi batas ${this.config.maxFileBytes} byte.`,
+      });
+    }
+    return { safeName, kind };
   }
 
   private async processImport(documentId: string, jobId: string): Promise<void> {
