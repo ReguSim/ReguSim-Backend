@@ -1,0 +1,41 @@
+{
+  "pack_version": "1.0.0",
+  "policy_question": "",
+  "jurisdiction": "Indonesia",
+  "collection_cutoff": "2026-07-14",
+  "created_at": "",
+  "created_by": "",
+  "documents": [
+    {
+      "document_id": "doc-001",
+      "title": "",
+      "issuer": "",
+      "document_number": null,
+      "document_type": "regulation",
+      "status": "unknown",
+      "version": null,
+      "publication_date": null,
+      "effective_date": null,
+      "language": "id",
+      "jurisdiction": "Indonesia",
+      "sector": "financial-services",
+      "landing_page_url": "",
+      "official_file_url": "",
+      "retrieved_at": "",
+      "access_rights_note": "Public official source; verify before redistribution.",
+      "sha256": null,
+      "byte_size": null,
+      "media_type": "application/pdf",
+      "file_path": "sources/doc-001__issuer__number__version.pdf",
+      "text_layer": "unknown",
+      "ocr_generated": false,
+      "derived_from": null,
+      "supersedes": [],
+      "superseded_by": [],
+      "related_documents": [],
+      "verification_status": "manual_review_required",
+      "reviewer": null,
+      "notes": ""
+    }
+  ]
+}
