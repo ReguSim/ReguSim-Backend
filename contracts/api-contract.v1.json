@@ -19,43 +19,245 @@
     { "method": "GET", "path": "/api-contract", "auth": false, "response": "ApiContract" },
     { "method": "GET", "path": "/projects", "auth": true, "response": "ProjectSummary[]" },
     { "method": "POST", "path": "/projects", "auth": true, "response": "ProjectSummary" },
-    { "method": "GET", "path": "/projects/:projectId/workspace", "auth": true, "response": "WorkspaceResponse" },
-    { "method": "PATCH", "path": "/projects/:projectId", "auth": true, "response": "ProjectSummary" },
-    { "method": "POST", "path": "/projects/:projectId/status", "auth": true, "response": "ProjectSummary" },
-    { "method": "DELETE", "path": "/projects/:projectId", "auth": true, "response": "DeletionReceipt" },
-    { "method": "POST", "path": "/projects/:projectId/documents", "auth": true, "response": "DocumentImportBatchResponse" },
-    { "method": "POST", "path": "/projects/:projectId/document-manifest", "auth": true, "response": "DocumentManifestResult" },
-    { "method": "PATCH", "path": "/projects/:projectId/documents/:documentId", "auth": true, "response": "DocumentRecord" },
-    { "method": "GET", "path": "/projects/:projectId/passages/:passageId", "auth": true, "response": "Passage" },
-    { "method": "GET", "path": "/projects/:projectId/search", "auth": true, "response": "SearchResult[]" },
-    { "method": "POST", "path": "/projects/:projectId/retrieval/index", "auth": true, "request": "RetrievalIndexRequest", "response": "RetrievalIndexResponse" },
-    { "method": "POST", "path": "/projects/:projectId/retrieval/search", "auth": true, "request": "RetrievalSearchRequest", "response": "RetrievalSearchResponse" },
-    { "method": "POST", "path": "/projects/:projectId/compiler-jobs", "auth": true, "response": "JobResponse" },
-    { "method": "PATCH", "path": "/projects/:projectId/compiler-candidates/:candidateId", "auth": true, "response": "CompilerCandidate" },
-    { "method": "POST", "path": "/projects/:projectId/evidence-snapshots", "auth": true, "response": "EvidenceSnapshotResponse" },
-    { "method": "POST", "path": "/projects/:projectId/stakeholders", "auth": true, "response": "Stakeholder" },
-    { "method": "PUT", "path": "/projects/:projectId/stakeholders/:stakeholderId", "auth": true, "response": "Stakeholder" },
-    { "method": "POST", "path": "/projects/:projectId/relationships", "auth": true, "response": "Relationship" },
-    { "method": "PUT", "path": "/projects/:projectId/relationships/:relationshipId", "auth": true, "response": "Relationship" },
-    { "method": "PUT", "path": "/projects/:projectId/obligations/:obligationId", "auth": true, "response": "Obligation" },
-    { "method": "PUT", "path": "/projects/:projectId/assignments/:assignmentId", "auth": true, "response": "StakeholderObligation" },
-    { "method": "POST", "path": "/projects/:projectId/assumptions", "auth": true, "response": "AssumptionEntry" },
-    { "method": "PUT", "path": "/projects/:projectId/assumptions/:assumptionId", "auth": true, "response": "AssumptionEntry" },
-    { "method": "PUT", "path": "/projects/:projectId/scenarios/:scenarioId", "auth": true, "response": "Scenario" },
-    { "method": "POST", "path": "/scenarios/:scenarioId/validate", "auth": true, "response": "ScenarioValidationResponse" },
-    { "method": "POST", "path": "/scenarios/:scenarioId/simulations", "auth": true, "response": "SimulationBatchResponse" },
-    { "method": "GET", "path": "/simulations/:simulationId/progress", "auth": true, "response": "SimulationBatchResponse" },
-    { "method": "GET", "path": "/simulations/:simulationId/results", "auth": true, "response": "SimulationResultsResponse" },
-    { "method": "POST", "path": "/simulations/:simulationId/cancel", "auth": true, "response": "SimulationBatchResponse" },
-    { "method": "GET", "path": "/simulations/:simulationId/traces", "auth": true, "response": "SimulationRunTrace" },
-    { "method": "POST", "path": "/simulations/:simulationId/reports", "auth": true, "request": "ReportRequest", "idempotencyHeader": "idempotency-key", "response": "ReportResponse" },
-    { "method": "GET", "path": "/simulations/:simulationId/entities/:stakeholderId/chat", "auth": true, "response": "ChatResponse" },
-    { "method": "POST", "path": "/simulations/:simulationId/entities/:stakeholderId/chat", "auth": true, "request": "ChatRequest", "response": "ChatResponse" },
-    { "method": "POST", "path": "/projects/:projectId/export", "auth": true, "request": "ExportProjectRequest", "response": "ExportArtifactResponse[]" },
-    { "method": "GET", "path": "/projects/:projectId/artifacts/:artifactId/download", "auth": true, "response": "binary", "binary": true },
-    { "method": "POST", "path": "/projects/:projectId/backup", "auth": true, "request": "BackupRequest", "response": "BackupResponse" },
-    { "method": "POST", "path": "/projects/:projectId/restore", "auth": true, "request": "RestoreRequest", "response": "ProjectSummary" },
-    { "method": "POST", "path": "/diagnostics", "auth": true, "request": "DiagnosticsRequest", "response": "DiagnosticBundleResponse" },
+    {
+      "method": "GET",
+      "path": "/projects/:projectId/workspace",
+      "auth": true,
+      "response": "WorkspaceResponse"
+    },
+    {
+      "method": "PATCH",
+      "path": "/projects/:projectId",
+      "auth": true,
+      "response": "ProjectSummary"
+    },
+    {
+      "method": "POST",
+      "path": "/projects/:projectId/status",
+      "auth": true,
+      "response": "ProjectSummary"
+    },
+    {
+      "method": "DELETE",
+      "path": "/projects/:projectId",
+      "auth": true,
+      "response": "DeletionReceipt"
+    },
+    {
+      "method": "POST",
+      "path": "/projects/:projectId/documents",
+      "auth": true,
+      "response": "DocumentImportBatchResponse"
+    },
+    {
+      "method": "POST",
+      "path": "/projects/:projectId/document-manifest",
+      "auth": true,
+      "response": "DocumentManifestResult"
+    },
+    {
+      "method": "PATCH",
+      "path": "/projects/:projectId/documents/:documentId",
+      "auth": true,
+      "response": "DocumentRecord"
+    },
+    {
+      "method": "GET",
+      "path": "/projects/:projectId/passages/:passageId",
+      "auth": true,
+      "response": "Passage"
+    },
+    {
+      "method": "GET",
+      "path": "/projects/:projectId/search",
+      "auth": true,
+      "response": "SearchResult[]"
+    },
+    {
+      "method": "POST",
+      "path": "/projects/:projectId/retrieval/index",
+      "auth": true,
+      "request": "RetrievalIndexRequest",
+      "response": "RetrievalIndexResponse"
+    },
+    {
+      "method": "POST",
+      "path": "/projects/:projectId/retrieval/search",
+      "auth": true,
+      "request": "RetrievalSearchRequest",
+      "response": "RetrievalSearchResponse"
+    },
+    {
+      "method": "POST",
+      "path": "/projects/:projectId/compiler-jobs",
+      "auth": true,
+      "response": "JobResponse"
+    },
+    {
+      "method": "PATCH",
+      "path": "/projects/:projectId/compiler-candidates/:candidateId",
+      "auth": true,
+      "response": "CompilerCandidate"
+    },
+    {
+      "method": "POST",
+      "path": "/projects/:projectId/evidence-snapshots",
+      "auth": true,
+      "response": "EvidenceSnapshotResponse"
+    },
+    {
+      "method": "POST",
+      "path": "/projects/:projectId/stakeholders",
+      "auth": true,
+      "response": "Stakeholder"
+    },
+    {
+      "method": "PUT",
+      "path": "/projects/:projectId/stakeholders/:stakeholderId",
+      "auth": true,
+      "response": "Stakeholder"
+    },
+    {
+      "method": "POST",
+      "path": "/projects/:projectId/relationships",
+      "auth": true,
+      "response": "Relationship"
+    },
+    {
+      "method": "PUT",
+      "path": "/projects/:projectId/relationships/:relationshipId",
+      "auth": true,
+      "response": "Relationship"
+    },
+    {
+      "method": "PUT",
+      "path": "/projects/:projectId/obligations/:obligationId",
+      "auth": true,
+      "response": "Obligation"
+    },
+    {
+      "method": "PUT",
+      "path": "/projects/:projectId/assignments/:assignmentId",
+      "auth": true,
+      "response": "StakeholderObligation"
+    },
+    {
+      "method": "POST",
+      "path": "/projects/:projectId/assumptions",
+      "auth": true,
+      "response": "AssumptionEntry"
+    },
+    {
+      "method": "PUT",
+      "path": "/projects/:projectId/assumptions/:assumptionId",
+      "auth": true,
+      "response": "AssumptionEntry"
+    },
+    {
+      "method": "PUT",
+      "path": "/projects/:projectId/scenarios/:scenarioId",
+      "auth": true,
+      "response": "Scenario"
+    },
+    {
+      "method": "POST",
+      "path": "/scenarios/:scenarioId/validate",
+      "auth": true,
+      "response": "ScenarioValidationResponse"
+    },
+    {
+      "method": "POST",
+      "path": "/scenarios/:scenarioId/simulations",
+      "auth": true,
+      "response": "SimulationBatchResponse"
+    },
+    {
+      "method": "GET",
+      "path": "/simulations/:simulationId/progress",
+      "auth": true,
+      "response": "SimulationBatchResponse"
+    },
+    {
+      "method": "GET",
+      "path": "/simulations/:simulationId/results",
+      "auth": true,
+      "response": "SimulationResultsResponse"
+    },
+    {
+      "method": "POST",
+      "path": "/simulations/:simulationId/cancel",
+      "auth": true,
+      "response": "SimulationBatchResponse"
+    },
+    {
+      "method": "GET",
+      "path": "/simulations/:simulationId/traces",
+      "auth": true,
+      "response": "SimulationRunTrace"
+    },
+    {
+      "method": "POST",
+      "path": "/simulations/:simulationId/reports",
+      "auth": true,
+      "request": "ReportRequest",
+      "idempotencyHeader": "idempotency-key",
+      "response": "ReportResponse"
+    },
+    {
+      "method": "GET",
+      "path": "/simulations/:simulationId/entities/:stakeholderId/chat",
+      "auth": true,
+      "response": "ChatResponse"
+    },
+    {
+      "method": "POST",
+      "path": "/simulations/:simulationId/entities/:stakeholderId/chat",
+      "auth": true,
+      "request": "ChatRequest",
+      "response": "ChatResponse"
+    },
+    {
+      "method": "POST",
+      "path": "/projects/:projectId/export",
+      "auth": true,
+      "request": "ExportProjectRequest",
+      "response": "ExportArtifactResponse[]"
+    },
+    {
+      "method": "GET",
+      "path": "/projects/:projectId/artifacts/:artifactId/download",
+      "auth": true,
+      "response": "binary",
+      "binary": true
+    },
+    {
+      "method": "POST",
+      "path": "/projects/:projectId/backup",
+      "auth": true,
+      "request": "BackupRequest",
+      "response": "BackupResponse"
+    },
+    {
+      "method": "GET",
+      "path": "/projects/:projectId/backups/:backupId/download",
+      "auth": true,
+      "response": "binary",
+      "binary": true
+    },
+    {
+      "method": "POST",
+      "path": "/projects/:projectId/restore",
+      "auth": true,
+      "request": "RestoreRequest",
+      "response": "ProjectSummary"
+    },
+    {
+      "method": "POST",
+      "path": "/diagnostics",
+      "auth": true,
+      "request": "DiagnosticsRequest",
+      "response": "DiagnosticBundleResponse"
+    },
     { "method": "GET", "path": "/jobs/:jobId", "auth": true, "response": "JobResponse" },
     { "method": "POST", "path": "/jobs/:jobId/cancel", "auth": true, "response": "JobResponse" }
   ],

@@ -22,6 +22,7 @@ import {
   rmSync,
   statSync,
   writeFileSync,
+  writeSync,
 } from 'node:fs';
 import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -36,6 +37,9 @@ const BACKUP_FORMAT = 'regusim-project-backup';
 const BACKUP_FORMAT_VERSION = 1;
 const MAX_MANIFEST_BYTES = 5 * 1024 * 1024;
 const STORED_DOCUMENT_PATTERN = /^[a-f0-9]{64}\.(pdf|txt|md)$/;
+const PACKAGE_MAGIC = Buffer.from('REGUSIM_BACKUP_V1\n', 'ascii');
+const PACKAGE_METADATA_FILENAME = 'package.json';
+const PACKAGE_CONTENT_TYPE = 'application/vnd.regusim.backup' as const;
 
 const backupManifestSchema = z
   .object({
@@ -75,9 +79,25 @@ const backupManifestSchema = z
 
 type BackupManifest = z.infer<typeof backupManifestSchema>;
 
+const backupPackageMetadataSchema = z
+  .object({
+    filename: z.string().min(1).max(100),
+    manifestSha256: z.string().regex(/^[a-f0-9]{64}$/),
+    sha256: z.string().regex(/^[a-f0-9]{64}$/),
+    sizeBytes: z.number().int().min(1),
+  })
+  .strict();
+
+type BackupPackageMetadata = z.infer<typeof backupPackageMetadataSchema>;
+
 interface VerifiedBackup {
   directory: string;
   manifest: BackupManifest;
+}
+
+export interface DownloadedBackup {
+  backup: BackupResponse;
+  path: string;
 }
 
 @Injectable()
@@ -192,6 +212,19 @@ export class ProjectBackupService {
     });
   }
 
+  download(projectId: string, backupId: string): DownloadedBackup {
+    this.projects.get(projectId);
+    const verified = this.loadAndVerify(projectId, backupId);
+    const metadata = loadPackageMetadata(verified.directory, verified.manifest);
+    const path = resolve(verified.directory, metadata.filename);
+    assertContained(verified.directory, path);
+    verifyPortablePackage(path, verified.manifest, metadata);
+    return {
+      backup: responseFromPackage(verified.manifest, metadata),
+      path,
+    };
+  }
+
   private createBackup(projectId: string): BackupResponse {
     const id = randomUUID();
     const createdAt = new Date().toISOString();
@@ -237,20 +270,21 @@ export class ProjectBackupService {
       const serialized = `${JSON.stringify(manifest, null, 2)}\n`;
       const manifestPath = join(directory, 'manifest.json');
       writeFileSync(manifestPath, serialized, { flag: 'wx', mode: 0o600 });
-      const sizeBytes =
-        Buffer.byteLength(serialized) +
-        manifest.database.sizeBytes +
-        manifest.sourceDocuments.reduce((sum, document) => sum + document.sizeBytes, 0);
-      return {
-        id,
-        projectId,
+      const manifestBytes = Buffer.from(serialized, 'utf8');
+      const packagePath = join(directory, filename);
+      const packageResult = writePortablePackage(packagePath, directory, manifest, manifestBytes);
+      const metadata: BackupPackageMetadata = {
         filename,
-        sha256: createHash('sha256').update(serialized).digest('hex'),
-        sizeBytes,
-        schemaVersion: manifest.schemaVersion,
-        includesSourceDocuments: true,
-        createdAt,
+        manifestSha256: createHash('sha256').update(manifestBytes).digest('hex'),
+        ...packageResult,
       };
+      writeFileSync(
+        join(directory, PACKAGE_METADATA_FILENAME),
+        `${JSON.stringify(metadata, null, 2)}\n`,
+        { flag: 'wx', mode: 0o600 },
+      );
+      verifyPortablePackage(packagePath, manifest, metadata);
+      return responseFromPackage(manifest, metadata);
     } catch (error) {
       removeDirectoryIfPresent(backupRoot, directory);
       throw error;
@@ -361,6 +395,177 @@ export class ProjectBackupService {
       this.busyProjects.delete(projectId);
     }
   }
+}
+
+function responseFromPackage(
+  manifest: BackupManifest,
+  metadata: BackupPackageMetadata,
+): BackupResponse {
+  return {
+    id: manifest.id,
+    projectId: manifest.projectId,
+    filename: metadata.filename,
+    contentType: PACKAGE_CONTENT_TYPE,
+    downloadPath: `/projects/${manifest.projectId}/backups/${manifest.id}/download`,
+    sha256: metadata.sha256,
+    sizeBytes: metadata.sizeBytes,
+    schemaVersion: manifest.schemaVersion,
+    includesSourceDocuments: manifest.includesSourceDocuments,
+    createdAt: manifest.createdAt,
+  };
+}
+
+function loadPackageMetadata(directory: string, manifest: BackupManifest): BackupPackageMetadata {
+  const path = join(directory, PACKAGE_METADATA_FILENAME);
+  assertRegularFile(path, 'Metadata package backup tidak ditemukan.');
+  if (statSync(path).size > MAX_MANIFEST_BYTES) {
+    throw invalidBackup('Metadata package backup melebihi batas ukuran.');
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(readFileSync(path, 'utf8')) as unknown;
+  } catch {
+    throw invalidBackup('Metadata package backup bukan JSON yang valid.');
+  }
+  const parsed = backupPackageMetadataSchema.safeParse(raw);
+  if (!parsed.success || parsed.data.filename !== `${manifest.id}.regusim-backup`) {
+    throw invalidBackup('Metadata package backup tidak valid.');
+  }
+  return parsed.data;
+}
+
+function writePortablePackage(
+  target: string,
+  backupDirectory: string,
+  manifest: BackupManifest,
+  manifestBytes: Buffer,
+): Pick<BackupPackageMetadata, 'sha256' | 'sizeBytes'> {
+  assertContained(backupDirectory, target);
+  const descriptor = openSync(target, 'wx', 0o600);
+  const hash = createHash('sha256');
+  let sizeBytes = 0;
+  const append = (content: Buffer) => {
+    writeAll(descriptor, content);
+    hash.update(content);
+    sizeBytes += content.length;
+  };
+  try {
+    const length = Buffer.allocUnsafe(8);
+    length.writeBigUInt64BE(BigInt(manifestBytes.length));
+    append(PACKAGE_MAGIC);
+    append(length);
+    append(manifestBytes);
+    appendFileToPackage(join(backupDirectory, manifest.database.filename), append);
+    for (const document of manifest.sourceDocuments) {
+      appendFileToPackage(join(backupDirectory, 'source-docs', document.filename), append);
+    }
+  } catch (error) {
+    closeSync(descriptor);
+    removeFileIfPresent(target);
+    throw error;
+  }
+  closeSync(descriptor);
+  chmodSync(target, 0o600);
+  return { sha256: hash.digest('hex'), sizeBytes };
+}
+
+function appendFileToPackage(path: string, append: (content: Buffer) => void): void {
+  const descriptor = openSync(path, 'r');
+  const buffer = Buffer.allocUnsafe(64 * 1024);
+  try {
+    let bytesRead = 0;
+    do {
+      bytesRead = readSync(descriptor, buffer, 0, buffer.length, null);
+      if (bytesRead > 0) append(buffer.subarray(0, bytesRead));
+    } while (bytesRead > 0);
+  } finally {
+    closeSync(descriptor);
+  }
+}
+
+function writeAll(descriptor: number, content: Buffer): void {
+  let offset = 0;
+  while (offset < content.length) {
+    const written = writeSync(descriptor, content, offset, content.length - offset);
+    if (written <= 0) throw new Error('Gagal menulis package backup secara lengkap.');
+    offset += written;
+  }
+}
+
+function verifyPortablePackage(
+  path: string,
+  expectedManifest: BackupManifest,
+  metadata: BackupPackageMetadata,
+): void {
+  verifyFile(path, metadata.sha256, metadata.sizeBytes);
+  const descriptor = openSync(path, 'r');
+  try {
+    const magic = readExactly(descriptor, PACKAGE_MAGIC.length);
+    if (!magic.equals(PACKAGE_MAGIC))
+      throw invalidBackup('Magic bytes package backup tidak valid.');
+    const manifestLength = readExactly(descriptor, 8).readBigUInt64BE();
+    if (manifestLength < 1n || manifestLength > BigInt(MAX_MANIFEST_BYTES)) {
+      throw invalidBackup('Ukuran manifest dalam package backup tidak valid.');
+    }
+    const manifestBytes = readExactly(descriptor, Number(manifestLength));
+    if (createHash('sha256').update(manifestBytes).digest('hex') !== metadata.manifestSha256) {
+      throw invalidBackup('Manifest package backup tidak cocok dengan metadata.');
+    }
+    let raw: unknown;
+    try {
+      raw = JSON.parse(manifestBytes.toString('utf8')) as unknown;
+    } catch {
+      throw invalidBackup('Manifest dalam package backup bukan JSON yang valid.');
+    }
+    const parsed = backupManifestSchema.safeParse(raw);
+    if (!parsed.success || JSON.stringify(parsed.data) !== JSON.stringify(expectedManifest)) {
+      throw invalidBackup(
+        'Manifest dalam package backup tidak cocok dengan snapshot terverifikasi.',
+      );
+    }
+    if (
+      hashNextBytes(descriptor, expectedManifest.database.sizeBytes) !==
+      expectedManifest.database.sha256
+    ) {
+      throw invalidBackup('Database dalam package backup gagal verifikasi checksum.');
+    }
+    for (const document of expectedManifest.sourceDocuments) {
+      if (hashNextBytes(descriptor, document.sizeBytes) !== document.sha256) {
+        throw invalidBackup(
+          `Source document ${document.filename} dalam package gagal diverifikasi.`,
+        );
+      }
+    }
+    if (readSync(descriptor, Buffer.allocUnsafe(1), 0, 1, null) !== 0) {
+      throw invalidBackup('Package backup memuat trailing bytes yang tidak terdaftar.');
+    }
+  } finally {
+    closeSync(descriptor);
+  }
+}
+
+function readExactly(descriptor: number, size: number): Buffer {
+  const content = Buffer.allocUnsafe(size);
+  let offset = 0;
+  while (offset < size) {
+    const bytesRead = readSync(descriptor, content, offset, size - offset, null);
+    if (bytesRead <= 0) throw invalidBackup('Package backup terpotong.');
+    offset += bytesRead;
+  }
+  return content;
+}
+
+function hashNextBytes(descriptor: number, size: number): string {
+  const hash = createHash('sha256');
+  const buffer = Buffer.allocUnsafe(Math.min(64 * 1024, Math.max(size, 1)));
+  let remaining = size;
+  while (remaining > 0) {
+    const bytesRead = readSync(descriptor, buffer, 0, Math.min(buffer.length, remaining), null);
+    if (bytesRead <= 0) throw invalidBackup('Payload package backup terpotong.');
+    hash.update(buffer.subarray(0, bytesRead));
+    remaining -= bytesRead;
+  }
+  return hash.digest('hex');
 }
 
 function copySourceDocuments(
@@ -508,6 +713,7 @@ function invalidBackup(message: string): UnprocessableEntityException {
 }
 
 function safeErrorMessage(error: unknown): string {
-  if (error instanceof Error) return error.message.replaceAll(/[A-Z]:\\[^\s]+/gi, '[path]').slice(0, 500);
+  if (error instanceof Error)
+    return error.message.replaceAll(/[A-Z]:\\[^\s]+/gi, '[path]').slice(0, 500);
   return 'unknown_restore_error';
 }

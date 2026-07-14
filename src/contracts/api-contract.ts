@@ -18,10 +18,7 @@ import type {
   StakeholderObligation,
 } from '../domain/model';
 import type { RetrievalQueryInput } from '../retrieval/retrieval-query';
-import type {
-  EmbeddingIndexResponse,
-  HybridRetrievalResponse,
-} from '../retrieval/retrieval.types';
+import type { EmbeddingIndexResponse, HybridRetrievalResponse } from '../retrieval/retrieval.types';
 
 export const API_CONTRACT_VERSION = '2026-07-14.v1' as const;
 
@@ -89,12 +86,7 @@ export interface WorkspaceResponse {
 }
 
 export type JobType =
-  | 'document_import'
-  | 'compiler'
-  | 'simulation'
-  | 'report'
-  | 'backup'
-  | 'diagnostics';
+  'document_import' | 'compiler' | 'simulation' | 'report' | 'backup' | 'diagnostics';
 export type JobStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
 
 export interface JobResponse {
@@ -387,6 +379,8 @@ export interface BackupResponse {
   id: string;
   projectId: string;
   filename: string;
+  contentType: 'application/vnd.regusim.backup';
+  downloadPath: string;
   sha256: string;
   sizeBytes: number;
   schemaVersion: number;

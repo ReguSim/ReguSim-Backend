@@ -1,5 +1,6 @@
 import { Body, Controller, Get, Param, Post, Res } from '@nestjs/common';
 import type { FastifyReply } from 'fastify';
+import { createReadStream } from 'node:fs';
 import { parseSchema } from '../common/parse-schema';
 import { envelope } from '../contracts/api-contract';
 import { createBackupSchema, exportProjectSchema, restoreBackupSchema } from '../domain/schemas';
@@ -16,9 +17,7 @@ export class OperationsController {
   @Post('export')
   async export(@Param('projectId') projectId: string, @Body() body: unknown) {
     const input = parseSchema(exportProjectSchema, body);
-    return envelope(
-      await this.exports.export(projectId, input.simulationBatchId, input.formats),
-    );
+    return envelope(await this.exports.export(projectId, input.simulationBatchId, input.formats));
   }
 
   @Get('artifacts/:artifactId/download')
@@ -43,11 +42,24 @@ export class OperationsController {
     return envelope(this.backups.backup(projectId));
   }
 
-  @Post('restore')
-  restore(
+  @Get('backups/:backupId/download')
+  downloadBackup(
     @Param('projectId') projectId: string,
-    @Body() body: unknown,
-  ) {
+    @Param('backupId') backupId: string,
+    @Res() reply: FastifyReply,
+  ): void {
+    const downloaded = this.backups.download(projectId, backupId);
+    void reply
+      .header('content-type', downloaded.backup.contentType)
+      .header('content-disposition', `attachment; filename="${downloaded.backup.filename}"`)
+      .header('content-length', downloaded.backup.sizeBytes)
+      .header('x-content-sha256', downloaded.backup.sha256)
+      .header('cache-control', 'no-store')
+      .send(createReadStream(downloaded.path));
+  }
+
+  @Post('restore')
+  restore(@Param('projectId') projectId: string, @Body() body: unknown) {
     const input = parseSchema(restoreBackupSchema, body);
     return envelope(this.backups.restore(projectId, input.backupId));
   }

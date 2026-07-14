@@ -1,5 +1,6 @@
 import { ConflictException, UnprocessableEntityException } from '@nestjs/common';
-import { appendFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -50,9 +51,14 @@ describe('ProjectBackupService', () => {
 
     expect(backup.sha256).toMatch(/^[a-f0-9]{64}$/);
     expect(backup.includesSourceDocuments).toBe(true);
-    expect(
-      existsSync(join(databases.projectSubpath(project.id, 'backups'), backup.filename)),
-    ).toBe(true);
+    expect(existsSync(join(databases.projectSubpath(project.id, 'backups'), backup.filename))).toBe(
+      true,
+    );
+    expect(backup.downloadPath).toBe(`/projects/${project.id}/backups/${backup.id}/download`);
+    const downloaded = backups.download(project.id, backup.id);
+    const portable = readFileSync(downloaded.path);
+    expect(portable.subarray(0, 18).toString('ascii')).toBe('REGUSIM_BACKUP_V1\n');
+    expect(createHash('sha256').update(portable).digest('hex')).toBe(backup.sha256);
 
     projects.update(project.id, { description: 'Perubahan setelah backup.' });
     expect(projects.get(project.id).description).toBe('Perubahan setelah backup.');
@@ -79,10 +85,21 @@ describe('ProjectBackupService', () => {
     );
     appendFileSync(databasePath, Buffer.from('tamper'));
 
-    expect(() => backups.restore(project.id, backup.id)).toThrow(
-      UnprocessableEntityException,
-    );
+    expect(() => backups.restore(project.id, backup.id)).toThrow(UnprocessableEntityException);
     expect(projects.get(project.id).description).toBe('Sebelum backup.');
+  });
+
+  it('rejects a portable package whose bytes were modified', () => {
+    const project = createProject(projects);
+    const backup = backups.backup(project.id);
+    const portablePath = join(
+      databases.projectSubpath(project.id, 'backups'),
+      backup.filename,
+      backup.filename,
+    );
+    appendFileSync(portablePath, Buffer.from('tamper'));
+
+    expect(() => backups.download(project.id, backup.id)).toThrow(UnprocessableEntityException);
   });
 });
 
