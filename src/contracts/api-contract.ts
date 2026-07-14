@@ -4,10 +4,15 @@ import type {
   AssumptionEntry,
   AuditEntry,
   Obligation,
+  ObligationState,
   Project,
+  ProportionInterval,
+  Provenance,
   Relationship,
   Scenario,
+  SensitivityAnalysis,
   SimulationAggregate,
+  Distribution,
   Stakeholder,
   StakeholderObligation,
 } from '../domain/model';
@@ -157,6 +162,101 @@ export interface SimulationBatchResponse {
   manifest: SimulationManifestResponse;
   createdAt: string;
   completedAt: string | null;
+}
+
+export interface SimulationAssignmentResultResponse {
+  assignmentId: string;
+  stakeholderId: string;
+  stakeholderName: string;
+  obligationId: string;
+  obligationName: string;
+  obligationAction: string;
+  stateFrequencies: Record<ObligationState, number>;
+  stateIntervals: Record<ObligationState, ProportionInterval>;
+  likelyState: ObligationState;
+  likelyStateFrequency: number;
+  delayedOrNonCompliantFrequency: number;
+  medianDaysToCompliant: number | null;
+  evidenceIds: string[];
+}
+
+export interface SimulationStakeholderReactionResponse {
+  stakeholderId: string;
+  stakeholderName: string;
+  stance: 'supportive' | 'neutral' | 'concerned' | 'resistant';
+  modeledRisk: number;
+  modeledReadiness: number;
+  confidence: number;
+  influence: number | null;
+  reasoning: string[];
+  likelyActions: string[];
+  concerns: string[];
+  simulatedQuote: string;
+  evidenceIds: string[];
+  limitation: string;
+}
+
+export interface SimulationRunSummaryResponse {
+  runIndex: number;
+  seed: number;
+  delayedCount: number;
+  nonCompliantCount: number;
+  compliantOrExemptCount: number;
+  transitionCount: number;
+  eventCount: number;
+  processedEventCount: number;
+  complete: boolean;
+  truncatedReason: string | null;
+  manifestHash: string;
+}
+
+export interface SimulationTimelineEntryResponse {
+  eventId: string;
+  day: number;
+  type: string;
+  sourceStakeholderId: string | null;
+  targetStakeholderIds: string[];
+  targetObligationIds: string[];
+  severity: Distribution;
+  evidenceIds: string[];
+}
+
+export interface SimulationAssumptionResponse {
+  id: string;
+  scopeType: 'stakeholder' | 'relationship' | 'scenario' | 'rule' | 'event';
+  scopeId: string;
+  key: string;
+  distribution: Distribution;
+  provenance: Provenance;
+  status: 'active' | 'superseded' | 'rejected';
+  source:
+    | 'register_snapshot'
+    | 'scenario_snapshot'
+    | 'stakeholder_snapshot'
+    | 'relationship_snapshot'
+    | 'event_snapshot';
+}
+
+export interface SimulationResultsResponse extends SimulationBatchResponse {
+  aggregate: SimulationAggregate;
+  stateDistribution: Record<ObligationState, number>;
+  obligations: SimulationAssignmentResultResponse[];
+  drivers: {
+    topDrivers: Array<{ key: string; meanContribution: number }>;
+    bottlenecks: Array<{ key: string; frequency: number }>;
+    sensitivity: SensitivityAnalysis;
+  };
+  reactions: SimulationStakeholderReactionResponse[];
+  timeline: SimulationTimelineEntryResponse[];
+  traces: {
+    availableRunCount: number;
+    runs: SimulationRunSummaryResponse[];
+    outlierRuns: SimulationRunSummaryResponse[];
+    traceEndpointTemplate: string;
+  };
+  assumptions: SimulationAssumptionResponse[];
+  limitations: string[];
+  generatedAt: string;
 }
 
 export interface SimulationManifestResponse {

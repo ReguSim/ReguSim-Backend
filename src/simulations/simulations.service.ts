@@ -4,6 +4,7 @@ import type { z } from 'zod';
 import type {
   SimulationBatchResponse,
   SimulationManifestResponse,
+  SimulationResultsResponse,
 } from '../contracts/api-contract';
 import type {
   EventTrace,
@@ -23,6 +24,7 @@ import { aggregateRuns } from '../simulation/monte-carlo';
 import { analyzeOneAtATimeSensitivity, notPerformedSensitivity } from '../simulation/sensitivity';
 import { SimulationBatchExecutor } from './simulation-batch.executor';
 import { stableHash } from './stable-hash';
+import { buildSimulationResults } from './simulation-results';
 
 type RunSimulationInput = z.infer<typeof runSimulationSchema>;
 
@@ -112,7 +114,7 @@ export class SimulationsService {
     return this.toResponse(this.getRecord(simulationId));
   }
 
-  getResults(simulationId: string): SimulationBatchResponse {
+  getResults(simulationId: string): SimulationResultsResponse {
     const batch = this.getRecord(simulationId);
     if (batch.status === 'queued' || batch.status === 'running') {
       throw new ConflictException({
@@ -121,7 +123,7 @@ export class SimulationsService {
           'Hasil belum tersedia. Gunakan endpoint progress sampai batch mencapai status terminal.',
       });
     }
-    return this.toResponse(batch);
+    return buildSimulationResults(this.toResponse(batch), batch.snapshot, this.listRuns(batch));
   }
 
   requestCancel(simulationId: string): SimulationBatchResponse {

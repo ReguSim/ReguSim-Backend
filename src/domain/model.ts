@@ -356,6 +356,8 @@ export interface SimulationSnapshot {
   obligations: Obligation[];
   assignments: StakeholderObligation[];
   relationships: Relationship[];
+  /** Frozen assumption register used by this run. Optional only for pre-v2 snapshots. */
+  assumptions?: AssumptionEntry[];
   ruleSet: RuleSet;
   documentHashes: string[];
   evidenceSnapshotVersion: string;

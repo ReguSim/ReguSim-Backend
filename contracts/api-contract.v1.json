@@ -45,7 +45,7 @@
     { "method": "POST", "path": "/scenarios/:scenarioId/validate", "auth": true, "response": "ScenarioValidationResponse" },
     { "method": "POST", "path": "/scenarios/:scenarioId/simulations", "auth": true, "response": "SimulationBatchResponse" },
     { "method": "GET", "path": "/simulations/:simulationId/progress", "auth": true, "response": "SimulationBatchResponse" },
-    { "method": "GET", "path": "/simulations/:simulationId/results", "auth": true, "response": "SimulationBatchResponse" },
+    { "method": "GET", "path": "/simulations/:simulationId/results", "auth": true, "response": "SimulationResultsResponse" },
     { "method": "POST", "path": "/simulations/:simulationId/cancel", "auth": true, "response": "SimulationBatchResponse" },
     { "method": "GET", "path": "/simulations/:simulationId/traces", "auth": true, "response": "SimulationRunTrace" },
     { "method": "POST", "path": "/simulations/:simulationId/reports", "auth": true, "request": "ReportRequest", "idempotencyHeader": "idempotency-key", "response": "ReportResponse" },

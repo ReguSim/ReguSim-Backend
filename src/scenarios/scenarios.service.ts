@@ -7,6 +7,7 @@ import type {
 } from '../contracts/api-contract';
 import {
   DEFAULT_RULE_SET,
+  type AssumptionEntry,
   type DocumentRecord,
   type Obligation,
   type Relationship,
@@ -264,6 +265,12 @@ export class ScenariosService {
         scenario.projectId,
         ...scenario.stakeholderIds,
         ...scenario.stakeholderIds,
+      ),
+      assumptions: readJsonRows<AssumptionEntry>(
+        database,
+        `SELECT data_json FROM assumptions
+         WHERE project_id = ? AND status = 'active' ORDER BY created_at, id`,
+        scenario.projectId,
       ),
       ruleSet: structuredClone(DEFAULT_RULE_SET),
       documentHashes: documents.map((document) => document.sha256).sort(),

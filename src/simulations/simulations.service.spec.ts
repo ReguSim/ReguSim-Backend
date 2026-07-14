@@ -60,6 +60,13 @@ describe('SimulationsService', () => {
       capped: true,
     });
     expect(result.aggregate?.sensitivity.effects).toHaveLength(6);
+    expect(result.reactions).toHaveLength(1);
+    expect(result.timeline.length).toBeGreaterThan(0);
+    expect(result.assumptions.length).toBeGreaterThan(0);
+    expect(result.traces.runs.map((run) => run.seed)).toEqual(
+      [0, 1, 2, 3].map((runIndex) => fixture.simulations.getTrace(started.id, runIndex).seed),
+    );
+    expect(result.traces.outlierRuns.every((run) => result.aggregate.outlierRunIndices.includes(run.runIndex))).toBe(true);
     expect(fixture.jobs.get(result.jobId)).toMatchObject({
       status: 'completed',
       progress: 1,
