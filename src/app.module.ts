@@ -7,9 +7,18 @@ import { PersistenceModule } from './persistence/persistence.module';
 import { ProjectsModule } from './projects/projects.module';
 import { JobsModule } from './jobs/jobs.module';
 import { DocumentsModule } from './documents/documents.module';
+import { AiModule } from './ai/ai.module';
+import { CompilerModule } from './compiler/compiler.module';
 
 @Module({
-  imports: [PersistenceModule, JobsModule, ProjectsModule, DocumentsModule],
+  imports: [
+    AiModule,
+    PersistenceModule,
+    JobsModule,
+    ProjectsModule,
+    DocumentsModule,
+    CompilerModule,
+  ],
   controllers: [SystemController],
   providers: [
     RuntimeConfigService,
