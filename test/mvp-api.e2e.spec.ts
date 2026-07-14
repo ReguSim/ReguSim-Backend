@@ -10,12 +10,18 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AppModule } from '../src/app.module';
 import { ApiExceptionFilter } from '../src/common/api-exception.filter';
 import type {
+  BackupResponse,
+  ChatResponse,
+  DiagnosticBundleResponse,
   EvidenceSnapshotResponse,
+  ExportArtifactResponse,
   JobResponse,
   ProjectSummary,
+  ReportResponse,
   RetrievalSearchResponse,
   ScenarioValidationResponse,
   SimulationBatchResponse,
+  SimulationResultsResponse,
   WorkspaceResponse,
 } from '../src/contracts/api-contract';
 import type {
@@ -342,6 +348,98 @@ describe('B2G MVP local API', () => {
       /^[a-f0-9]{64}$/,
     );
 
+    const resultsResponse = await authenticated(
+      request(app.getHttpServer()).get(`/simulations/${started.id}/results`),
+    ).expect(200);
+    const results = responseData<SimulationResultsResponse>(resultsResponse);
+    expect(results.timeline).toHaveLength(2);
+    expect(results.obligations).toHaveLength(1);
+    expect(results.reactions.find(({ stakeholderId }) => stakeholderId === regulated.id)).toMatchObject({
+      stakeholderName: 'Penyelenggara',
+    });
+    expect(results.drivers.sensitivity.commonSeedSequence).toBe(true);
+    expect(results.drivers.sensitivity.totalAdditionalRuns).toBeLessThanOrEqual(
+      results.drivers.sensitivity.maximumAdditionalRuns,
+    );
+    for (const outlier of results.traces.outlierRuns) {
+      expect(results.traces.runs).toContainEqual(outlier);
+      expect(Number.isSafeInteger(outlier.seed)).toBe(true);
+    }
+
+    const reportResponse = await authenticated(
+      request(app.getHttpServer()).post(`/simulations/${started.id}/reports`),
+    )
+      .set('idempotency-key', 'e2e-report')
+      .send({})
+      .expect(201);
+    const report = responseData<ReportResponse>(reportResponse);
+    expect(report.structured.claims.some(({ category }) => category === 'SIMULATED')).toBe(true);
+    expect(report.structured.limitations.length).toBeGreaterThan(0);
+    expect(report.markdown).toContain('# Draft RIA');
+    expect(report.markdown).toContain('## Limitations');
+
+    const exportedResponse = await authenticated(
+      request(app.getHttpServer()).post(`/projects/${projectId}/export`),
+    )
+      .send({ simulationBatchId: started.id, formats: ['markdown', 'pdf'] })
+      .expect(201);
+    const exported = responseData<ExportArtifactResponse[]>(exportedResponse);
+    expect(exported.map(({ kind }) => kind).sort()).toEqual(['markdown', 'pdf']);
+    for (const artifact of exported) {
+      const download = await authenticated(
+        request(app.getHttpServer()).get(artifact.downloadPath),
+      )
+        .buffer(true)
+        .parse((response, callback) => {
+          const chunks: Buffer[] = [];
+          response.on('data', (chunk: Buffer) => chunks.push(chunk));
+          response.on('end', () => callback(null, Buffer.concat(chunks)));
+        })
+        .expect(200);
+      expect(download.headers['x-content-sha256']).toBe(artifact.sha256);
+      const downloadedBytes = download.body as Buffer;
+      expect(downloadedBytes.length).toBe(artifact.sizeBytes);
+      if (artifact.kind === 'pdf') {
+        expect(downloadedBytes.subarray(0, 5).toString('ascii')).toBe('%PDF-');
+      }
+    }
+
+    const initialChatResponse = await authenticated(
+      request(app.getHttpServer()).get(
+        `/simulations/${started.id}/entities/${regulated.id}/chat`,
+      ),
+    ).expect(200);
+    expect(responseData<ChatResponse>(initialChatResponse).messages).toEqual([]);
+    const chatResponse = await authenticated(
+      request(app.getHttpServer()).post(
+        `/simulations/${started.id}/entities/${regulated.id}/chat`,
+      ),
+    )
+      .send({ message: 'Mengapa kesiapan pelaporan insiden masih berisiko?' })
+      .expect(201);
+    const chat = responseData<ChatResponse>(chatResponse);
+    expect(chat.messages.map(({ role }) => role)).toEqual(['user', 'assistant']);
+    expect(chat.messages[1]?.limitation).toContain('bukan pernyataan stakeholder nyata');
+
+    const diagnosticResponse = await authenticated(
+      request(app.getHttpServer()).post('/diagnostics'),
+    )
+      .send({ projectId, includeRawContent: false, consent: false })
+      .expect(201);
+    expect(responseData<DiagnosticBundleResponse>(diagnosticResponse)).toMatchObject({
+      projectId,
+      rawContentIncluded: false,
+    });
+
+    const backupResponse = await authenticated(
+      request(app.getHttpServer()).post(`/projects/${projectId}/backup`),
+    )
+      .send({ includeSourceDocuments: true })
+      .expect(201);
+    const backup = responseData<BackupResponse>(backupResponse);
+    expect(backup.includesSourceDocuments).toBe(true);
+    expect(backup.sizeBytes).toBeGreaterThan(0);
+
     const archivedResponse = await authenticated(
       request(app.getHttpServer()).post(`/projects/${projectId}/status`),
     )
@@ -363,6 +461,12 @@ describe('B2G MVP local API', () => {
     expect(reopened.latestSimulationBatchId).toBe(started.id);
     expect(reopened.auditEntries.length).toBeGreaterThan(10);
     expect(reopened.evidenceSnapshot?.version).toBe(snapshot.version);
+    const reopenedChatResponse = await authenticated(
+      request(app.getHttpServer()).get(
+        `/simulations/${started.id}/entities/${regulated.id}/chat`,
+      ),
+    ).expect(200);
+    expect(responseData<ChatResponse>(reopenedChatResponse).messages).toHaveLength(2);
   }, 30_000);
 
   async function getWorkspace(): Promise<WorkspaceResponse> {
