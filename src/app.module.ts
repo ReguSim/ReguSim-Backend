@@ -12,6 +12,7 @@ import { CompilerModule } from './compiler/compiler.module';
 import { StakeholdersModule } from './stakeholders/stakeholders.module';
 import { ScenariosModule } from './scenarios/scenarios.module';
 import { SimulationsModule } from './simulations/simulations.module';
+import { OperationsModule } from './operations/operations.module';
 
 @Module({
   imports: [
@@ -24,6 +25,7 @@ import { SimulationsModule } from './simulations/simulations.module';
     StakeholdersModule,
     ScenariosModule,
     SimulationsModule,
+    OperationsModule,
   ],
   controllers: [SystemController],
   providers: [

@@ -86,6 +86,10 @@ export class ProjectsService {
     return project;
   }
 
+  getSummary(projectId: string): ProjectSummary {
+    return this.summary(this.get(projectId));
+  }
+
   update(projectId: string, input: UpdateProjectInput): ProjectSummary {
     const database = this.databases.get(projectId);
     const current = this.get(projectId);

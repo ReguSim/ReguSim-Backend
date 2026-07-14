@@ -1,0 +1,102 @@
+import { ConflictException, UnprocessableEntityException } from '@nestjs/common';
+import { appendFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { RuntimeConfigService } from '../config/runtime-config.service';
+import { JobsService } from '../jobs/jobs.service';
+import { AuditService } from '../persistence/audit.service';
+import { DatabaseManagerService } from '../persistence/database-manager.service';
+import { EvidenceStateService } from '../persistence/evidence-state.service';
+import { ProjectsService } from '../projects/projects.service';
+import { ProjectBackupService } from './project-backup.service';
+
+describe('ProjectBackupService', () => {
+  let dataDirectory: string;
+  let databases: DatabaseManagerService;
+  let projects: ProjectsService;
+  let jobs: JobsService;
+  let backups: ProjectBackupService;
+  const previousEnvironment = {
+    nodeEnv: process.env.NODE_ENV,
+    dataDirectory: process.env.REGUSIM_DATA_DIR,
+    localToken: process.env.REGUSIM_LOCAL_TOKEN,
+  };
+
+  beforeEach(() => {
+    dataDirectory = mkdtempSync(join(tmpdir(), 'regusim-backup-'));
+    process.env.NODE_ENV = 'test';
+    process.env.REGUSIM_DATA_DIR = dataDirectory;
+    process.env.REGUSIM_LOCAL_TOKEN = 'test-local-token-for-backup';
+    const config = new RuntimeConfigService();
+    databases = new DatabaseManagerService(config);
+    const audit = new AuditService(databases);
+    projects = new ProjectsService(databases, audit, new EvidenceStateService(databases));
+    jobs = new JobsService(databases);
+    backups = new ProjectBackupService(databases, projects, audit);
+  });
+
+  afterEach(() => {
+    databases.onModuleDestroy();
+    rmSync(dataDirectory, { recursive: true, force: true });
+    restoreEnvironment('NODE_ENV', previousEnvironment.nodeEnv);
+    restoreEnvironment('REGUSIM_DATA_DIR', previousEnvironment.dataDirectory);
+    restoreEnvironment('REGUSIM_LOCAL_TOKEN', previousEnvironment.localToken);
+  });
+
+  it('creates a verified snapshot and restores the prior project state', () => {
+    const project = createProject(projects);
+    const backup = backups.backup(project.id);
+
+    expect(backup.sha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(backup.includesSourceDocuments).toBe(true);
+    expect(
+      existsSync(join(databases.projectSubpath(project.id, 'backups'), backup.filename)),
+    ).toBe(true);
+
+    projects.update(project.id, { description: 'Perubahan setelah backup.' });
+    expect(projects.get(project.id).description).toBe('Perubahan setelah backup.');
+
+    const restored = backups.restore(project.id, backup.id);
+    expect(restored.description).toBe('Sebelum backup.');
+    expect(projects.get(project.id).description).toBe('Sebelum backup.');
+  });
+
+  it('rejects backup while a persistent job is active', () => {
+    const project = createProject(projects);
+    jobs.create(project.id, 'compiler');
+
+    expect(() => backups.backup(project.id)).toThrow(ConflictException);
+  });
+
+  it('rejects a backup whose database checksum was modified', () => {
+    const project = createProject(projects);
+    const backup = backups.backup(project.id);
+    const databasePath = join(
+      databases.projectSubpath(project.id, 'backups'),
+      backup.filename,
+      'project.sqlite',
+    );
+    appendFileSync(databasePath, Buffer.from('tamper'));
+
+    expect(() => backups.restore(project.id, backup.id)).toThrow(
+      UnprocessableEntityException,
+    );
+    expect(projects.get(project.id).description).toBe('Sebelum backup.');
+  });
+});
+
+function createProject(projects: ProjectsService) {
+  return projects.create({
+    name: 'Backup Project',
+    description: 'Sebelum backup.',
+    policyQuestion: 'Bagaimana kesiapan implementasi kewajiban?',
+    classification: 'public',
+    retentionDays: 180,
+  });
+}
+
+function restoreEnvironment(name: string, value: string | undefined): void {
+  if (value === undefined) delete process.env[name];
+  else process.env[name] = value;
+}
