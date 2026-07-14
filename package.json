@@ -20,7 +20,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
-    "verify": "pnpm lint && pnpm typecheck && pnpm test && pnpm build"
+    "smoke:start": "tsx scripts/smoke-production-start.ts",
+    "verify": "pnpm lint && pnpm typecheck && pnpm test && pnpm build && pnpm smoke:start"
   },
   "dependencies": {
     "@fastify/cors": "^11.1.0",

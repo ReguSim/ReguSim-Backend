@@ -9,6 +9,7 @@ coverage/
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal
+*.tsbuildinfo
 runtime-data/
 models/
 exports/
