@@ -44,6 +44,7 @@
     { "method": "POST", "path": "/scenarios/:scenarioId/simulations", "auth": true, "response": "SimulationBatchResponse" },
     { "method": "GET", "path": "/simulations/:simulationId/progress", "auth": true, "response": "SimulationBatchResponse" },
     { "method": "GET", "path": "/simulations/:simulationId/results", "auth": true, "response": "SimulationBatchResponse" },
+    { "method": "POST", "path": "/simulations/:simulationId/cancel", "auth": true, "response": "SimulationBatchResponse" },
     { "method": "GET", "path": "/simulations/:simulationId/traces", "auth": true, "response": "SimulationRunTrace" },
     { "method": "POST", "path": "/simulations/:simulationId/reports", "auth": true, "response": "ReportResponse" },
     { "method": "GET", "path": "/simulations/:simulationId/entities/:stakeholderId/chat", "auth": true, "response": "ChatResponse" },

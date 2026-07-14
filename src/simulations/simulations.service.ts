@@ -129,13 +129,14 @@ export class SimulationsService {
       return this.toResponse(batch);
     }
     this.jobs.requestCancel(batch.jobId);
+    const cancelling = this.updateBatch(batch, { cancelRequested: true });
     this.audit.append(batch.projectId, {
       action: 'simulation.cancel_requested',
       objectType: 'simulation_batch',
       objectId: batch.id,
       details: { jobId: batch.jobId },
     });
-    return this.toResponse(batch);
+    return this.toResponse(cancelling);
   }
 
   getTrace(simulationId: string, runIndex = 0): SimulationTraceResponse {
@@ -203,6 +204,7 @@ export class SimulationsService {
       status: 'queued',
       runCount: snapshot.scenario.runCount,
       completedRuns: 0,
+      cancelRequested: false,
       seedBase: snapshot.scenario.randomSeed,
       jobId: job.id,
       aggregate: null,
@@ -369,6 +371,7 @@ export class SimulationsService {
       Pick<
         PersistedSimulationBatch,
         'status' | 'completedRuns' | 'aggregate' | 'completedAt' | 'failure'
+        | 'cancelRequested'
       >
     >,
   ): PersistedSimulationBatch {
@@ -410,6 +413,7 @@ export class SimulationsService {
       status: batch.status,
       runCount: batch.runCount,
       completedRuns: batch.completedRuns,
+      cancelRequested: batch.cancelRequested,
       seedBase: batch.seedBase,
       jobId: batch.jobId,
       aggregate: batch.aggregate,

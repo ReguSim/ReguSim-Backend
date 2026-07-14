@@ -138,6 +138,7 @@ export interface SimulationBatchResponse {
   status: JobStatus;
   runCount: number;
   completedRuns: number;
+  cancelRequested: boolean;
   seedBase: number;
   jobId: string;
   aggregate: SimulationAggregate | null;

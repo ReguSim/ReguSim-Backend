@@ -10,6 +10,8 @@ import { DocumentsModule } from './documents/documents.module';
 import { AiModule } from './ai/ai.module';
 import { CompilerModule } from './compiler/compiler.module';
 import { StakeholdersModule } from './stakeholders/stakeholders.module';
+import { ScenariosModule } from './scenarios/scenarios.module';
+import { SimulationsModule } from './simulations/simulations.module';
 
 @Module({
   imports: [
@@ -20,6 +22,8 @@ import { StakeholdersModule } from './stakeholders/stakeholders.module';
     DocumentsModule,
     CompilerModule,
     StakeholdersModule,
+    ScenariosModule,
+    SimulationsModule,
   ],
   controllers: [SystemController],
   providers: [
