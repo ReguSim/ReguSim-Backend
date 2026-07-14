@@ -17,7 +17,7 @@ import { AuditService } from '../persistence/audit.service';
 import { DatabaseManagerService } from '../persistence/database-manager.service';
 import { EvidenceStateService } from '../persistence/evidence-state.service';
 import { ProjectsService } from '../projects/projects.service';
-import { ProjectBackupService } from './project-backup.service';
+import { assertPortablePackageSize, ProjectBackupService } from './project-backup.service';
 
 describe('ProjectBackupService', () => {
   let dataDirectory: string;
@@ -81,6 +81,15 @@ describe('ProjectBackupService', () => {
     jobs.create(project.id, 'compiler');
 
     expect(() => backups.backup(project.id)).toThrow(ConflictException);
+  });
+
+  it('fails closed when a portable package would exceed its configured ceiling', () => {
+    expect(() => assertPortablePackageSize(101, 100)).toThrow(
+      expect.objectContaining({
+        response: expect.objectContaining({ code: 'BACKUP_TOO_LARGE' }),
+      }),
+    );
+    expect(() => assertPortablePackageSize(100, 100)).not.toThrow();
   });
 
   it('rejects a backup whose database checksum was modified', () => {

@@ -235,12 +235,7 @@ export class ProjectBackupService {
   }
 
   importPortable(content: Buffer, expectedSha256?: string): ProjectSummary {
-    if (content.length > MAX_PORTABLE_BACKUP_BYTES) {
-      throw new PayloadTooLargeException({
-        code: 'BACKUP_TOO_LARGE',
-        message: `Package backup melebihi ${MAX_PORTABLE_BACKUP_BYTES} bytes.`,
-      });
-    }
+    assertPortablePackageSize(content.length);
     const packageSha256 = createHash('sha256').update(content).digest('hex');
     if (expectedSha256 && packageSha256 !== expectedSha256.toLowerCase()) {
       throw invalidBackup('Checksum package tidak cocok dengan header x-content-sha256.');
@@ -624,6 +619,7 @@ function writePortablePackage(
   const hash = createHash('sha256');
   let sizeBytes = 0;
   const append = (content: Buffer) => {
+    assertPortablePackageSize(sizeBytes + content.length);
     writeAll(descriptor, content);
     hash.update(content);
     sizeBytes += content.length;
@@ -646,6 +642,24 @@ function writePortablePackage(
   closeSync(descriptor);
   chmodSync(target, 0o600);
   return { sha256: hash.digest('hex'), sizeBytes };
+}
+
+export function assertPortablePackageSize(
+  sizeBytes: number,
+  maximumBytes = MAX_PORTABLE_BACKUP_BYTES,
+): void {
+  if (
+    !Number.isSafeInteger(sizeBytes) ||
+    sizeBytes < 0 ||
+    !Number.isSafeInteger(maximumBytes) ||
+    maximumBytes < 1 ||
+    sizeBytes > maximumBytes
+  ) {
+    throw new PayloadTooLargeException({
+      code: 'BACKUP_TOO_LARGE',
+      message: `Package backup melebihi ${maximumBytes} bytes.`,
+    });
+  }
 }
 
 function appendFileToPackage(path: string, append: (content: Buffer) => void): void {
