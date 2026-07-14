@@ -80,6 +80,18 @@ export class ReportsService {
     );
   }
 
+  getLatest(simulationId: string): ReportResponse {
+    const batch = this.simulations.getProgress(simulationId);
+    const report = this.latestForBatch(batch.projectId, simulationId);
+    if (!report) {
+      throw new NotFoundException({
+        code: 'REPORT_NOT_FOUND',
+        message: 'Draft RIA belum dibuat untuk simulation batch ini.',
+      });
+    }
+    return report;
+  }
+
   private async generateAndPersist(
     results: SimulationResultsResponse,
     idempotencyKey: string | undefined,

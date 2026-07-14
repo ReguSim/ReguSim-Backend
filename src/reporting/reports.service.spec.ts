@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { NotFoundException } from '@nestjs/common';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   type ApplicationSliceFixture,
@@ -66,6 +67,24 @@ describe('ReportsService', () => {
 
     fixture.databases.close(fixture.ids.projectId);
     expect(reports.latestForBatch(fixture.ids.projectId, batch.id)?.id).toBe(first.id);
+  });
+
+  it('loads only the latest persisted report without creating one implicitly', async () => {
+    const scenarioId = randomUUID();
+    fixture.scenarios.upsert(
+      fixture.ids.projectId,
+      scenarioId,
+      runnableScenarioInput(fixture, { runCount: 2 }),
+    );
+    const batch = fixture.simulations.start(scenarioId, { runCount: 2, seed: 711 });
+    await fixture.simulations.waitForIdle(batch.id);
+
+    expect(() => reports.getLatest(batch.id)).toThrow(NotFoundException);
+    const first = await reports.create(batch.id, 'report-latest-1');
+    const second = await reports.create(batch.id, 'report-latest-2');
+
+    expect(second.id).not.toBe(first.id);
+    expect(reports.getLatest(batch.id).id).toBe(second.id);
   });
 });
 
