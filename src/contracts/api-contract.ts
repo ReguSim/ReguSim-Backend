@@ -169,6 +169,16 @@ export interface SimulationAssignmentResultResponse {
   likelyState: ObligationState;
   likelyStateFrequency: number;
   delayedOrNonCompliantFrequency: number;
+  timeToCompliantDays: {
+    p10: number | null;
+    p50: number | null;
+    p90: number | null;
+    observedRunCount: number;
+    totalRunCount: number;
+    population: 'persisted_runs_reaching_compliant';
+    method: 'linear_interpolation_r7';
+  };
+  /** @deprecated Use timeToCompliantDays.p50. */
   medianDaysToCompliant: number | null;
   evidenceIds: string[];
 }

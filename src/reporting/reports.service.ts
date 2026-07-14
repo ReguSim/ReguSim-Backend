@@ -441,11 +441,12 @@ function buildClaims(
       result.evidenceIds,
       assumptionKeys,
     );
-    if (result.medianDaysToCompliant !== null) {
+    const timing = result.timeToCompliantDays;
+    if (timing.p10 !== null && timing.p50 !== null && timing.p90 !== null) {
       add(
         ['state-timeline', 'monitoring-metrics'],
         'SIMULATED',
-        `Median waktu menuju compliant untuk ${result.stakeholderName}/${result.obligationName} adalah ${formatDays(result.medianDaysToCompliant)} di antara run yang mencapai compliant.`,
+        `Waktu menuju compliant untuk ${result.stakeholderName}/${result.obligationName}: P10 ${formatDays(timing.p10)}, P50 ${formatDays(timing.p50)}, dan P90 ${formatDays(timing.p90)} dari ${timing.observedRunCount}/${timing.totalRunCount} run tersimpan yang mencapai compliant (linear interpolation R7).`,
         result.evidenceIds,
         assumptionKeys,
       );

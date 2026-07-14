@@ -115,6 +115,7 @@ function buildObligationResults(
           targets(event.targetObligationIds, aggregate.obligationId),
       )
       .flatMap((event) => event.provenance.evidenceIds);
+    const timeToCompliantDays = summarizeTimeToCompliantDays(runs, aggregate.assignmentId);
     return {
       assignmentId: aggregate.assignmentId,
       stakeholderId: aggregate.stakeholderId,
@@ -127,7 +128,8 @@ function buildObligationResults(
       likelyState: likely,
       likelyStateFrequency: aggregate.stateFrequencies[likely],
       delayedOrNonCompliantFrequency: aggregate.delayedOrNonCompliantFrequency,
-      medianDaysToCompliant: aggregate.medianDaysToCompliant,
+      timeToCompliantDays,
+      medianDaysToCompliant: timeToCompliantDays.p50,
       evidenceIds: unique([
         ...(stakeholder?.provenance.evidenceIds ?? []),
         ...(obligation?.provenance.evidenceIds ?? []),
@@ -137,6 +139,35 @@ function buildObligationResults(
       ]),
     };
   });
+}
+
+export function summarizeTimeToCompliantDays(
+  runs: SimulationRunResult[],
+  assignmentId: string,
+): SimulationAssignmentResultResponse['timeToCompliantDays'] {
+  const observed = runs
+    .map((run) => run.timeToCompliant[assignmentId])
+    .filter((value): value is number => typeof value === 'number')
+    .sort((left, right) => left - right);
+  return {
+    p10: quantileR7(observed, 0.1),
+    p50: quantileR7(observed, 0.5),
+    p90: quantileR7(observed, 0.9),
+    observedRunCount: observed.length,
+    totalRunCount: runs.length,
+    population: 'persisted_runs_reaching_compliant',
+    method: 'linear_interpolation_r7',
+  };
+}
+
+function quantileR7(sortedValues: number[], probability: number): number | null {
+  if (sortedValues.length === 0) return null;
+  const rank = (sortedValues.length - 1) * probability;
+  const lowerIndex = Math.floor(rank);
+  const upperIndex = Math.ceil(rank);
+  const lower = sortedValues[lowerIndex]!;
+  const upper = sortedValues[upperIndex]!;
+  return lower + (upper - lower) * (rank - lowerIndex);
 }
 
 function buildReactions(
