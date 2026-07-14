@@ -28,6 +28,8 @@
     { "method": "PATCH", "path": "/projects/:projectId/documents/:documentId", "auth": true, "response": "DocumentRecord" },
     { "method": "GET", "path": "/projects/:projectId/passages/:passageId", "auth": true, "response": "Passage" },
     { "method": "GET", "path": "/projects/:projectId/search", "auth": true, "response": "SearchResult[]" },
+    { "method": "POST", "path": "/projects/:projectId/retrieval/index", "auth": true, "request": "RetrievalIndexRequest", "response": "RetrievalIndexResponse" },
+    { "method": "POST", "path": "/projects/:projectId/retrieval/search", "auth": true, "request": "RetrievalSearchRequest", "response": "RetrievalSearchResponse" },
     { "method": "POST", "path": "/projects/:projectId/compiler-jobs", "auth": true, "response": "JobResponse" },
     { "method": "PATCH", "path": "/projects/:projectId/compiler-candidates/:candidateId", "auth": true, "response": "CompilerCandidate" },
     { "method": "POST", "path": "/projects/:projectId/evidence-snapshots", "auth": true, "response": "EvidenceSnapshotResponse" },

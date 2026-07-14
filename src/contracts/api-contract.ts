@@ -11,6 +11,11 @@ import type {
   Stakeholder,
   StakeholderObligation,
 } from '../domain/model';
+import type { RetrievalQueryInput } from '../retrieval/retrieval-query';
+import type {
+  EmbeddingIndexResponse,
+  HybridRetrievalResponse,
+} from '../retrieval/retrieval.types';
 
 export const API_CONTRACT_VERSION = '2026-07-14.v1' as const;
 
@@ -109,6 +114,13 @@ export interface DocumentImportBatchResponse {
     errors: Array<{ filename: string; code: string; message: string }>;
   } | null;
 }
+
+export type RetrievalSearchRequest = RetrievalQueryInput;
+export type RetrievalSearchResponse = HybridRetrievalResponse;
+export interface RetrievalIndexRequest {
+  passageIds?: string[];
+}
+export type RetrievalIndexResponse = EmbeddingIndexResponse;
 
 export interface EvidenceSnapshotResponse {
   version: string;

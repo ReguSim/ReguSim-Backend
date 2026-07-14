@@ -13,6 +13,7 @@ import { StakeholdersModule } from './stakeholders/stakeholders.module';
 import { ScenariosModule } from './scenarios/scenarios.module';
 import { SimulationsModule } from './simulations/simulations.module';
 import { OperationsModule } from './operations/operations.module';
+import { RetrievalModule } from './retrieval/retrieval.module';
 
 @Module({
   imports: [
@@ -22,6 +23,7 @@ import { OperationsModule } from './operations/operations.module';
     JobsModule,
     ProjectsModule,
     DocumentsModule,
+    RetrievalModule,
     CompilerModule,
     StakeholdersModule,
     ScenariosModule,

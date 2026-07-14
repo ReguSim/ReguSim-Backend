@@ -64,6 +64,13 @@ export const retrievalQuerySchema = z
   })
   .strict();
 
+export const retrievalIndexSchema = z
+  .object({
+    passageIds: z.array(id).max(10_000).optional(),
+  })
+  .strict();
+
 export type RetrievalQueryInput = z.input<typeof retrievalQuerySchema>;
 export type RetrievalQuery = z.output<typeof retrievalQuerySchema>;
 export type RetrievalFilters = z.output<typeof retrievalFiltersSchema>;
+export type RetrievalIndexInput = z.output<typeof retrievalIndexSchema>;
