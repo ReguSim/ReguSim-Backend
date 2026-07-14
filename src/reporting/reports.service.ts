@@ -8,7 +8,13 @@ import type {
   SimulationResultsResponse,
   StructuredReportResponse,
 } from '../contracts/api-contract';
-import type { DocumentRecord, Passage, ReportClaim, SimulationSnapshot } from '../domain/model';
+import type {
+  DocumentRecord,
+  Passage,
+  ProvenanceKind,
+  ReportClaim,
+  SimulationSnapshot,
+} from '../domain/model';
 import { AuditService } from '../persistence/audit.service';
 import { DatabaseManagerService } from '../persistence/database-manager.service';
 import { json, readJsonRow, transaction } from '../persistence/json-store';
@@ -28,11 +34,36 @@ const narrativePlanSchema = z
           })
           .strict(),
       )
-      .max(10),
+      .max(15),
   })
   .strict();
 
 const MAX_REPORT_CLAIMS = 250;
+
+const RIA_SECTION_IDS = [
+  'executive-summary',
+  'problem-objective',
+  'scope-documents',
+  'stakeholder-obligation-map',
+  'scenario-assumptions',
+  'benefit-cost-burden',
+  'state-timeline',
+  'bottleneck-dependency',
+  'entity-reactions',
+  'scenario-comparison',
+  'sensitivity-uncertainty',
+  'validation-questions',
+  'monitoring-metrics',
+  'limitations',
+  'evidence-manifest',
+] as const;
+
+type RiaSectionId = (typeof RIA_SECTION_IDS)[number];
+
+interface DraftClaim {
+  value: ReportClaim;
+  sectionIds: RiaSectionId[];
+}
 
 interface PersistResult {
   report: ReportResponse;
@@ -112,11 +143,34 @@ export class ReportsService {
       limit: 30,
       minimumEvidence: 1,
     });
-    const claims = buildClaims(results, snapshot).slice(0, MAX_REPORT_CLAIMS);
+    const claimDrafts = limitDraftClaims(
+      buildClaims(results, snapshot, retrieved),
+      MAX_REPORT_CLAIMS,
+    );
+    const claims = claimDrafts.map(({ value }) => value);
+    const sectionClaimIds = Object.fromEntries(
+      RIA_SECTION_IDS.map((sectionId) => [
+        sectionId,
+        claimDrafts
+          .filter(({ sectionIds }) => sectionIds.includes(sectionId))
+          .map(({ value }) => value.id),
+      ]),
+    ) as Record<RiaSectionId, string[]>;
     const evidenceIndex = this.buildEvidenceIndex(results.projectId, claims, retrieved);
-    const structured = buildStructuredReport(results, snapshot, claims, evidenceIndex, retrieved);
+    const structured = buildStructuredReport(
+      results,
+      snapshot,
+      claims,
+      sectionClaimIds,
+      evidenceIndex,
+      retrieved,
+    );
     const narrative = await this.planNarrative(structured, results.seedBase);
-    structured.sections = applyNarrativePlan(structured.sections, structured.claims, narrative.plan);
+    structured.sections = applyNarrativePlan(
+      structured.sections,
+      structured.claims,
+      narrative.plan,
+    );
     const id = randomUUID();
     const createdAt = new Date().toISOString();
     const report: ReportResponse = {
@@ -285,11 +339,7 @@ export class ReportsService {
     });
   }
 
-  private findIdempotent(
-    projectId: string,
-    action: string,
-    key: string,
-  ): ReportResponse | null {
+  private findIdempotent(projectId: string, action: string, key: string): ReportResponse | null {
     const database = this.databases.get(projectId);
     const existing = database
       .prepare('SELECT action, resource_id FROM idempotency_keys WHERE key = ? AND project_id = ?')
@@ -317,102 +367,291 @@ export class ReportsService {
   }
 }
 
-function buildClaims(results: SimulationResultsResponse, snapshot: SimulationSnapshot): ReportClaim[] {
-  const claims: ReportClaim[] = [];
+function buildClaims(
+  results: SimulationResultsResponse,
+  snapshot: SimulationSnapshot,
+  retrieval: HybridRetrievalResponse,
+): DraftClaim[] {
+  const drafts: DraftClaim[] = [];
+  const assumptionKeys = results.assumptions.map((assumption) => assumption.key);
+  const add = (
+    sectionIds: RiaSectionId[],
+    category: ReportClaim['category'],
+    text: string,
+    evidenceIds: string[] = [],
+    relatedAssumptionKeys: string[] = [],
+  ) => {
+    drafts.push({
+      value: claim(category, text, evidenceIds, relatedAssumptionKeys),
+      sectionIds: [...new Set(sectionIds)],
+    });
+  };
+
+  add(
+    ['problem-objective', 'executive-summary'],
+    'ANALYST_ASSUMPTION',
+    `Tujuan kebijakan yang dimasukkan analis: ${snapshot.scenario.policyObjective}`,
+    [],
+    ['policy_objective'],
+  );
+  add(
+    ['problem-objective'],
+    'DERIVED',
+    'Problem statement terpisah tidak tersimpan di simulation snapshot; reviewer harus memeriksa kembali problem framing pada project sebelum memakai draft ini.',
+  );
+  add(
+    ['scope-documents'],
+    'DERIVED',
+    `Scenario snapshot memilih ${snapshot.scenario.selectedDocumentIds.length} dokumen; run manifest menyimpan ${results.manifest.documentHashes.length} hash dokumen pada evidence snapshot ${results.manifest.evidenceSnapshotVersion}.`,
+  );
+  add(
+    ['stakeholder-obligation-map'],
+    'DERIVED',
+    `Model beku memuat ${snapshot.stakeholders.length} stakeholder, ${snapshot.obligations.length} obligation, ${snapshot.assignments.length} assignment, dan ${snapshot.relationships.length} relationship.`,
+  );
+
   for (const result of results.obligations) {
     if (result.evidenceIds.length > 0) {
-      claims.push(
-        claim(
-          'FACT',
-          `Kewajiban terstruktur untuk ${result.stakeholderName}: ${result.obligationAction}.`,
-          result.evidenceIds,
-          [],
-        ),
+      add(
+        ['stakeholder-obligation-map'],
+        'FACT',
+        `Kewajiban terstruktur untuk ${result.stakeholderName}: ${result.obligationAction}.`,
+        result.evidenceIds,
       );
     }
   }
+
   for (const assumption of results.assumptions) {
-    claims.push(
-      claim(
-        assumption.provenance.kind === 'template'
-          ? 'TEMPLATE_DEFAULT'
-          : assumption.provenance.kind === 'derived'
-            ? 'DERIVED'
-            : 'ANALYST_ASSUMPTION',
-        `Asumsi ${assumption.scopeType}/${assumption.key}: ${distributionLabel(assumption.distribution)}.`,
-        assumption.provenance.evidenceIds,
-        [assumption.key],
-      ),
+    const sections: RiaSectionId[] = ['scenario-assumptions'];
+    if (isBurdenAssumption(assumption.key)) sections.push('benefit-cost-burden');
+    add(
+      sections,
+      categoryForProvenance(assumption.provenance.kind),
+      `Input model ${assumption.scopeType}/${assumption.key}: ${distributionLabel(assumption.distribution)}.`,
+      assumption.provenance.evidenceIds,
+      [assumption.key],
     );
   }
+
   for (const result of results.obligations) {
-    claims.push(
-      claim(
+    add(
+      ['state-timeline', 'executive-summary'],
+      'SIMULATED',
+      `${result.stakeholderName} paling sering berada pada state ${result.likelyState} (${percent(result.likelyStateFrequency)}); delayed/non-compliant ${percent(result.delayedOrNonCompliantFrequency)}.`,
+      result.evidenceIds,
+      assumptionKeys,
+    );
+    if (result.medianDaysToCompliant !== null) {
+      add(
+        ['state-timeline', 'monitoring-metrics'],
         'SIMULATED',
-        `${result.stakeholderName} paling sering berada pada state ${result.likelyState} (${percent(result.likelyStateFrequency)}); delayed/non-compliant ${percent(result.delayedOrNonCompliantFrequency)}.`,
+        `Median waktu menuju compliant untuk ${result.stakeholderName}/${result.obligationName} adalah ${formatDays(result.medianDaysToCompliant)} di antara run yang mencapai compliant.`,
         result.evidenceIds,
-        results.assumptions.map((assumption) => assumption.key),
-      ),
+        assumptionKeys,
+      );
+    }
+  }
+
+  for (const event of snapshot.scenario.events) {
+    add(
+      ['state-timeline'],
+      categoryForProvenance(event.provenance.kind),
+      `Milestone scenario hari ${event.atDay}: ${event.type}.`,
+      event.provenance.evidenceIds,
+      event.provenance.kind === 'evidence' ? [] : [`event:${event.id}:severity`],
     );
   }
+
+  const averageRisk = average(
+    results.obligations.map((result) => result.delayedOrNonCompliantFrequency),
+  );
+  const averageReadiness = average(results.reactions.map((reaction) => reaction.modeledReadiness));
+  add(
+    ['benefit-cost-burden', 'monitoring-metrics'],
+    'SIMULATED',
+    `Proxy beban kepatuhan model: rata-rata delayed/non-compliant assignment ${percent(averageRisk)}.`,
+    [],
+    assumptionKeys,
+  );
+  add(
+    ['benefit-cost-burden'],
+    'SIMULATED',
+    `Proxy manfaat kesiapan implementasi model: rata-rata modeled readiness stakeholder ${percent(averageReadiness)}.`,
+    [],
+    assumptionKeys,
+  );
+  add(
+    ['benefit-cost-burden'],
+    'DERIVED',
+    'Nilai manfaat, biaya, dan beban moneter tidak dihitung pada batch ini karena model tidak menerima baseline mata uang dan volume terkalibrasi; proxy di bagian ini tidak boleh dibaca sebagai ROI aktual.',
+  );
+
   for (const bottleneck of results.drivers.bottlenecks.slice(0, 10)) {
-    claims.push(
-      claim(
-        'DERIVED',
-        `Bottleneck modeled ${bottleneck.key} muncul pada ${percent(bottleneck.frequency)} run.`,
-        [],
-        results.assumptions.map((assumption) => assumption.key),
-      ),
+    add(
+      ['bottleneck-dependency', 'executive-summary'],
+      'DERIVED',
+      `Bottleneck modeled ${bottleneck.key} muncul pada ${percent(bottleneck.frequency)} run.`,
+      [],
+      assumptionKeys,
     );
   }
+  if (results.drivers.bottlenecks.length === 0) {
+    add(
+      ['bottleneck-dependency'],
+      'DERIVED',
+      'Tidak ada bottleneck dengan frekuensi positif yang tercatat pada run tersimpan; ketiadaan ini bukan bukti bahwa dependency dunia nyata tidak ada.',
+    );
+  }
+
   for (const reaction of results.reactions) {
-    claims.push(
-      claim(
-        'SIMULATED',
-        `Stance modeled ${reaction.stakeholderName}: ${reaction.stance}, risiko ${percent(reaction.modeledRisk)}, readiness ${percent(reaction.modeledReadiness)}.`,
-        reaction.evidenceIds,
-        results.assumptions.map((assumption) => assumption.key),
-      ),
+    add(
+      ['entity-reactions'],
+      'SIMULATED',
+      `Stance modeled ${reaction.stakeholderName}: ${reaction.stance}, risiko ${percent(reaction.modeledRisk)}, readiness ${percent(reaction.modeledReadiness)}.`,
+      reaction.evidenceIds,
+      assumptionKeys,
     );
   }
+
+  add(
+    ['scenario-comparison'],
+    'DERIVED',
+    'Batch ini menjalankan satu scenario version. Perbandingan A/B tidak tersedia dan laporan tidak menyimpulkan bahwa scenario ini lebih baik daripada alternatif yang belum dijalankan.',
+  );
+
   if (results.drivers.sensitivity.performed) {
     for (const effect of results.drivers.sensitivity.effects.slice(0, 10)) {
-      claims.push(
-        claim(
-          'DERIVED',
-          `Sensitivity ${effect.factorId}: magnitude ${effect.magnitude.toFixed(4)} terhadap delayed/non-compliant rate (${effect.direction}).`,
-          [],
-          [effect.scope.key],
-        ),
+      add(
+        ['sensitivity-uncertainty'],
+        'DERIVED',
+        `Sensitivity ${effect.factorId}: magnitude ${effect.magnitude.toFixed(4)} terhadap delayed/non-compliant rate (${effect.direction}); scope ${effect.scope.key}.`,
+        [],
+        [effect.scope.key],
       );
     }
-  }
-  if (snapshot.ruleSet.status === 'draft') {
-    claims.push(
-      claim(
-        'TEMPLATE_DEFAULT',
-        `Rule set ${snapshot.ruleSet.version} masih berstatus draft.`,
-        snapshot.ruleSet.provenance.evidenceIds,
-        ['rule_set_status'],
-      ),
+  } else {
+    add(
+      ['sensitivity-uncertainty'],
+      'DERIVED',
+      `Sensitivity tidak dijalankan untuk batch ini; reason ${results.drivers.sensitivity.reason ?? 'tidak tersedia'}.`,
     );
   }
-  return claims;
+  add(
+    ['sensitivity-uncertainty'],
+    'DERIVED',
+    `Analisis uncertainty memakai ${results.runCount} run; convergence ${results.aggregate.converged === null ? 'belum dinilai' : results.aggregate.converged ? 'tercapai menurut pemeriksaan model' : 'belum tercapai menurut pemeriksaan model'}.`,
+    [],
+    assumptionKeys,
+  );
+
+  const sensitivityQuestions = [...results.drivers.sensitivity.effects]
+    .sort((left, right) => right.absoluteMagnitude - left.absoluteMagnitude)
+    .slice(0, 3);
+  sensitivityQuestions.forEach((effect, index) => {
+    add(
+      ['validation-questions'],
+      'DERIVED',
+      `Prioritas ${index + 1} untuk FGD dan expert review: berapa nilai terkalibrasi serta sumber data untuk ${effect.scope.key}, faktor dengan magnitude sensitivity ${effect.absoluteMagnitude.toFixed(4)}?`,
+      [],
+      [effect.scope.key],
+    );
+  });
+  results.drivers.bottlenecks
+    .slice(0, Math.max(0, 3 - sensitivityQuestions.length))
+    .forEach((bottleneck, index) => {
+      add(
+        ['validation-questions'],
+        'DERIVED',
+        `Prioritas ${sensitivityQuestions.length + index + 1} untuk expert review atau sandbox: kontrol, dependency, dan bukti lapangan apa yang menjelaskan bottleneck ${bottleneck.key} yang muncul pada ${percent(bottleneck.frequency)} run?`,
+        [],
+        assumptionKeys,
+      );
+    });
+  if (sensitivityQuestions.length === 0 && results.drivers.bottlenecks.length === 0) {
+    add(
+      ['validation-questions'],
+      'TEMPLATE_DEFAULT',
+      'Prioritas 1 untuk FGD, expert review, atau sandbox: apakah rule, dependency, dan rentang asumsi pada run manifest sesuai dengan proses implementasi aktual?',
+      [],
+      assumptionKeys,
+    );
+  }
+
+  add(
+    ['monitoring-metrics'],
+    'SIMULATED',
+    `Baseline model untuk monitoring delayed/non-compliant adalah ${percent(averageRisk)}; ukur outcome lapangan dengan definisi dan periode yang disetujui reviewer sebelum membandingkannya.`,
+    [],
+    assumptionKeys,
+  );
+  add(
+    ['monitoring-metrics'],
+    'SIMULATED',
+    `Baseline model untuk state compliant pada akhir horizon adalah ${percent(results.stateDistribution.compliant)}.`,
+    [],
+    assumptionKeys,
+  );
+  add(
+    ['monitoring-metrics'],
+    'TEMPLATE_DEFAULT',
+    'Setiap monitoring metric memerlukan owner, sumber data, frekuensi pengukuran, baseline lapangan, target, dan aturan eskalasi yang belum ditetapkan oleh simulasi.',
+  );
+
+  const limitations = [...results.limitations];
+  if (retrieval.status !== 'ok') {
+    limitations.push(
+      `Evidence retrieval berstatus ${retrieval.status}: ${retrieval.answerability.message}`,
+    );
+  }
+  for (const limitation of [...new Set(limitations)]) {
+    add(['limitations'], 'DERIVED', `Batas interpretasi: ${limitation}`);
+  }
+
+  add(
+    ['evidence-manifest'],
+    'DERIVED',
+    `Run manifest: scenario ${results.manifest.scenarioId} version ${results.manifest.scenarioVersion}, seed base ${results.manifest.seedBase}, rule set ${results.manifest.ruleSetVersion}, compiler ${results.manifest.compilerVersion}, application ${results.manifest.applicationVersion}.`,
+  );
+  add(
+    ['evidence-manifest'],
+    'DERIVED',
+    `Evidence appendix memuat ${results.manifest.documentHashes.length} hash dokumen dan ${results.completedRuns}/${results.runCount} run selesai; passage yang dipakai claim ditautkan melalui evidence index.`,
+  );
+
+  if (snapshot.ruleSet.status === 'draft') {
+    add(
+      ['scenario-assumptions', 'limitations'],
+      'TEMPLATE_DEFAULT',
+      `Rule set ${snapshot.ruleSet.version} masih berstatus draft.`,
+      snapshot.ruleSet.provenance.evidenceIds,
+      ['rule_set_status'],
+    );
+  }
+  return drafts;
+}
+
+function limitDraftClaims(drafts: DraftClaim[], limit: number): DraftClaim[] {
+  if (drafts.length <= limit) return drafts;
+  const selected = new Set<DraftClaim>();
+  for (const sectionId of RIA_SECTION_IDS) {
+    const first = drafts.find(({ sectionIds }) => sectionIds.includes(sectionId));
+    if (first) selected.add(first);
+  }
+  for (const draft of drafts) {
+    if (selected.size >= limit) break;
+    selected.add(draft);
+  }
+  return drafts.filter((draft) => selected.has(draft));
 }
 
 function buildStructuredReport(
   results: SimulationResultsResponse,
   snapshot: SimulationSnapshot,
   claims: ReportClaim[],
+  sectionClaimIds: Record<RiaSectionId, string[]>,
   evidenceIndex: StructuredReportResponse['evidenceIndex'],
   retrieval: HybridRetrievalResponse,
 ): StructuredReportResponse {
-  const ids = (categories: ReportClaim['category'][]) =>
-    claims.filter((claim) => categories.includes(claim.category)).map((claim) => claim.id);
-  const derived = ids(['DERIVED']);
-  const simulated = ids(['SIMULATED']);
-  const assumptions = ids(['ANALYST_ASSUMPTION', 'TEMPLATE_DEFAULT']);
-  const facts = ids(['FACT']);
   const limitations = [...results.limitations];
   if (retrieval.status !== 'ok') {
     limitations.push(
@@ -435,11 +674,57 @@ function buildStructuredReport(
     },
     claims,
     sections: [
-      section('evidence', 'Evidence dan kewajiban', facts),
-      section('assumptions', 'Assumption register', assumptions),
-      section('outcomes', 'Hasil simulasi', simulated),
-      section('drivers', 'Driver, bottleneck, dan sensitivity', derived),
-      section('limitations', 'Batas interpretasi', []),
+      section('executive-summary', 'Executive summary', sectionClaimIds['executive-summary']),
+      section(
+        'problem-objective',
+        'Problem dan policy objective',
+        sectionClaimIds['problem-objective'],
+      ),
+      section('scope-documents', 'Scope dan document set', sectionClaimIds['scope-documents']),
+      section(
+        'stakeholder-obligation-map',
+        'Stakeholder dan obligation map',
+        sectionClaimIds['stakeholder-obligation-map'],
+      ),
+      section(
+        'scenario-assumptions',
+        'Scenario dan assumption register',
+        sectionClaimIds['scenario-assumptions'],
+      ),
+      section(
+        'benefit-cost-burden',
+        'Expected benefit, cost, dan compliance burden',
+        sectionClaimIds['benefit-cost-burden'],
+      ),
+      section(
+        'state-timeline',
+        'State distribution dan implementation timeline',
+        sectionClaimIds['state-timeline'],
+      ),
+      section(
+        'bottleneck-dependency',
+        'Bottleneck dan dependency risk',
+        sectionClaimIds['bottleneck-dependency'],
+      ),
+      section('entity-reactions', 'Per-entity reactions', sectionClaimIds['entity-reactions']),
+      section('scenario-comparison', 'Scenario comparison', sectionClaimIds['scenario-comparison']),
+      section(
+        'sensitivity-uncertainty',
+        'Sensitivity dan uncertainty',
+        sectionClaimIds['sensitivity-uncertainty'],
+      ),
+      section(
+        'validation-questions',
+        'Pertanyaan prioritas untuk FGD, expert review, dan sandbox',
+        sectionClaimIds['validation-questions'],
+      ),
+      section('monitoring-metrics', 'Monitoring metrics', sectionClaimIds['monitoring-metrics']),
+      section('limitations', 'Limitations', sectionClaimIds.limitations),
+      section(
+        'evidence-manifest',
+        'Evidence appendix dan run manifest',
+        sectionClaimIds['evidence-manifest'],
+      ),
     ],
     evidenceIndex,
     metrics: {
@@ -465,7 +750,8 @@ function applyNarrativePlan(
   const planBySection = new Map(plan?.sections.map((entry) => [entry.sectionId, entry]) ?? []);
   return sections.map((section) => {
     const ordered = planBySection.get(section.id)?.orderedClaimIds ?? section.claimIds;
-    const claimIds = ordered.filter((id) => section.claimIds.includes(id));
+    const selected = ordered.filter((id) => section.claimIds.includes(id));
+    const claimIds = [...selected, ...section.claimIds.filter((id) => !selected.includes(id))];
     return {
       ...section,
       claimIds,
@@ -497,10 +783,6 @@ function renderMarkdown(
     `- Evidence snapshot: \`${report.manifest.evidenceSnapshotVersion}\``,
     `- Retrieval: ${retrieval.status}`,
     '',
-    '## Tujuan kebijakan',
-    '',
-    report.scenario.policyObjective,
-    '',
   ];
   for (const section of report.sections) {
     lines.push(`## ${section.title}`, '', section.narrative, '');
@@ -522,16 +804,14 @@ function renderMarkdown(
     lines.push(
       `### ${reaction.stakeholderName}`,
       '',
-      `- Stance modeled: ${reaction.stance}`,
-      `- Risk/readiness: ${percent(reaction.modeledRisk)} / ${percent(reaction.modeledReadiness)}`,
-      `- ${reaction.simulatedQuote}`,
-      `- Limitation: ${reaction.limitation}`,
+      `- **SIMULATED** — Stance modeled: ${reaction.stance}`,
+      `- **SIMULATED** — Risk/readiness: ${percent(reaction.modeledRisk)} / ${percent(reaction.modeledReadiness)}`,
+      `- **SIMULATED** — ${reaction.simulatedQuote}`,
+      `- **DERIVED** — Limitation: ${reaction.limitation}`,
       '',
     );
   }
-  lines.push('## Limitations', '');
-  for (const limitation of report.limitations) lines.push(`- ${limitation}`);
-  lines.push('', '## Evidence appendix', '');
+  lines.push('## Evidence appendix', '');
   for (const evidence of report.evidenceIndex) {
     lines.push(
       `### ${evidence.id}`,
@@ -607,7 +887,28 @@ function validPlan(
   return true;
 }
 
-function distributionLabel(value: SimulationResultsResponse['assumptions'][number]['distribution']) {
+function categoryForProvenance(kind: ProvenanceKind): ReportClaim['category'] {
+  if (kind === 'evidence') return 'FACT';
+  if (kind === 'analyst') return 'ANALYST_ASSUMPTION';
+  if (kind === 'template') return 'TEMPLATE_DEFAULT';
+  return 'DERIVED';
+}
+
+function isBurdenAssumption(key: string): boolean {
+  return /(benefit|cost|burden|capacity|effort|disruption|timeline|budget)/i.test(key);
+}
+
+function average(values: number[]): number {
+  return values.length === 0 ? 0 : values.reduce((sum, value) => sum + value, 0) / values.length;
+}
+
+function formatDays(value: number): string {
+  return `${Number.isInteger(value) ? value : value.toFixed(1)} hari`;
+}
+
+function distributionLabel(
+  value: SimulationResultsResponse['assumptions'][number]['distribution'],
+) {
   if (value.type === 'fixed') return `fixed ${value.value}`;
   if (value.type === 'uniform') return `uniform ${value.min}–${value.max}`;
   if (value.type === 'triangular') return `triangular ${value.min}/${value.mode}/${value.max}`;
