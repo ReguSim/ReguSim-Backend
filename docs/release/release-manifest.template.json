@@ -1,0 +1,81 @@
+{
+  "manifest_schema_version": 1,
+  "release_version": "0.0.0",
+  "release_type": "development",
+  "created_at": "YYYY-MM-DDTHH:mm:ss.sssZ",
+  "target": {
+    "os": "windows",
+    "architecture": "x86_64"
+  },
+  "source": {
+    "frontend_commit_sha": "REQUIRED",
+    "backend_commit_sha": "REQUIRED",
+    "api_contract_version": "REQUIRED",
+    "database_schema_version": 0
+  },
+  "toolchain": {
+    "node": "REQUIRED",
+    "pnpm": "REQUIRED",
+    "rust": "REQUIRED_FOR_DESKTOP",
+    "cargo": "REQUIRED_FOR_DESKTOP",
+    "tauri_cli": "REQUIRED_FOR_DESKTOP",
+    "msvc": "REQUIRED_FOR_WINDOWS",
+    "windows_sdk": "REQUIRED_FOR_WINDOWS",
+    "webview2": "REQUIRED_FOR_WINDOWS",
+    "sqlite": "REQUIRED"
+  },
+  "runtime": {
+    "sidecar_filename": "REQUIRED",
+    "sidecar_sha256": "REQUIRED",
+    "node_runtime_sha256": null,
+    "ollama_version": null,
+    "ollama_sha256": null
+  },
+  "model": {
+    "included": false,
+    "model_id": null,
+    "exact_version_or_hash": null,
+    "file_checksums": [],
+    "registry_approval_reference": null,
+    "redistribution_approved": false
+  },
+  "artifacts": [
+    {
+      "filename": "REQUIRED",
+      "sha256": "REQUIRED",
+      "size_bytes": 0,
+      "platform_signature_verified": false
+    }
+  ],
+  "supply_chain": {
+    "sbom_filename": "sbom.cdx.json",
+    "sbom_sha256": "REQUIRED",
+    "third_party_notices_filename": "THIRD_PARTY_NOTICES.md",
+    "third_party_notices_sha256": "REQUIRED",
+    "vulnerability_review_reference": "REQUIRED",
+    "license_approval_reference": "REQUIRED"
+  },
+  "compatibility": {
+    "minimum_schema_version": 0,
+    "maximum_schema_version": 0,
+    "supported_api_contract_versions": [],
+    "rollback_status": "backup_restore_only"
+  },
+  "evidence": {
+    "automated_tests": "REQUIRED",
+    "packaged_e2e": null,
+    "offline_no_egress": null,
+    "backup_restore": null,
+    "domain_review": null,
+    "usability_review": null,
+    "legal_review": null,
+    "signature_verification": null
+  },
+  "known_issues_filename": "KNOWN_ISSUES.md",
+  "release_notes_filename": "RELEASE_NOTES.md",
+  "approval": {
+    "decision": "NO-GO",
+    "release_owner": null,
+    "approved_at": null
+  }
+}
