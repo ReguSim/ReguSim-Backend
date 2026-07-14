@@ -426,9 +426,26 @@ describe('B2G MVP local API', () => {
     )
       .send({ projectId, includeRawContent: false, consent: false })
       .expect(201);
-    expect(responseData<DiagnosticBundleResponse>(diagnosticResponse)).toMatchObject({
+    const diagnostic = responseData<DiagnosticBundleResponse>(diagnosticResponse);
+    expect(diagnostic).toMatchObject({
       projectId,
       rawContentIncluded: false,
+    });
+    const diagnosticDownload = await authenticated(
+      request(app.getHttpServer()).get(diagnostic.downloadPath),
+    )
+      .buffer(true)
+      .parse((response, callback) => {
+        const chunks: Buffer[] = [];
+        response.on('data', (chunk: Buffer) => chunks.push(chunk));
+        response.on('end', () => callback(null, Buffer.concat(chunks)));
+      })
+      .expect(200);
+    const diagnosticBytes = diagnosticDownload.body as Buffer;
+    expect(diagnosticDownload.headers['x-content-sha256']).toBe(diagnostic.sha256);
+    expect(diagnosticBytes.length).toBe(diagnostic.sizeBytes);
+    expect(JSON.parse(diagnosticBytes.toString('utf8'))).toMatchObject({
+      privacy: { rawContentIncluded: false, explicitConsentRecorded: false },
     });
 
     const backupResponse = await authenticated(
