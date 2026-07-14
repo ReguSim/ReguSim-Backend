@@ -185,6 +185,28 @@ describe('RetrievalService', () => {
     });
     expect(provider.calls).toBe(0);
   });
+
+  it('never retrieves stale passages from processing or failed documents', async () => {
+    const database = fixture.databases.get(fixture.ids.projectId);
+    const document = readJsonRow<{ status: string }>(
+      database,
+      'SELECT data_json FROM documents WHERE id = ?',
+      fixture.ids.documentId,
+    )!;
+    const failed = { ...document, status: 'failed' };
+    database
+      .prepare('UPDATE documents SET status = ?, data_json = ? WHERE id = ?')
+      .run('failed', json(failed), fixture.ids.documentId);
+
+    const response = await retrieval.search(fixture.ids.projectId, {
+      text: 'pelaporan insiden',
+    });
+    expect(response).toMatchObject({
+      status: 'no_answer',
+      results: [],
+      answerability: { reason: 'NO_ELIGIBLE_PASSAGES' },
+    });
+  });
 });
 
 describe('cosineSimilarity', () => {

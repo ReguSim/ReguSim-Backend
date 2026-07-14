@@ -11,9 +11,10 @@ export const retrievalFiltersSchema = z
     obligationIds: z.array(id).max(500).default([]),
     sectors: z.array(z.string().trim().min(1).max(300)).max(100).default([]),
     documentStatuses: z
-      .array(z.enum(['processing', 'ready', 'needs_review', 'failed']))
-      .max(4)
-      .default([]),
+      .array(z.enum(['ready', 'needs_review']))
+      .min(1)
+      .max(2)
+      .default(['ready', 'needs_review']),
     officialStatuses: z
       .array(z.enum(['draft', 'official', 'unknown']))
       .max(3)
@@ -48,7 +49,7 @@ export const retrievalQuerySchema = z
       stakeholderIds: [],
       obligationIds: [],
       sectors: [],
-      documentStatuses: [],
+      documentStatuses: ['ready', 'needs_review'],
       officialStatuses: [],
       candidateReviewStatuses: [],
     }),
