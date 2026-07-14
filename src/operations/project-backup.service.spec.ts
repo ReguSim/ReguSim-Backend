@@ -1,6 +1,13 @@
 import { ConflictException, UnprocessableEntityException } from '@nestjs/common';
-import { createHash } from 'node:crypto';
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import {
+  appendFileSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -15,6 +22,7 @@ import { ProjectBackupService } from './project-backup.service';
 describe('ProjectBackupService', () => {
   let dataDirectory: string;
   let databases: DatabaseManagerService;
+  let audit: AuditService;
   let projects: ProjectsService;
   let jobs: JobsService;
   let backups: ProjectBackupService;
@@ -31,7 +39,7 @@ describe('ProjectBackupService', () => {
     process.env.REGUSIM_LOCAL_TOKEN = 'test-local-token-for-backup';
     const config = new RuntimeConfigService();
     databases = new DatabaseManagerService(config);
-    const audit = new AuditService(databases);
+    audit = new AuditService(databases);
     projects = new ProjectsService(databases, audit, new EvidenceStateService(databases));
     jobs = new JobsService(databases);
     backups = new ProjectBackupService(databases, projects, audit);
@@ -101,6 +109,33 @@ describe('ProjectBackupService', () => {
 
     expect(() => backups.download(project.id, backup.id)).toThrow(UnprocessableEntityException);
   });
+
+  it('reimports a deleted project atomically from the portable package', () => {
+    const project = createProject(projects);
+    const source = addSourceDocument(databases, project.id);
+    const backup = backups.backup(project.id);
+    const portable = readFileSync(backups.download(project.id, backup.id).path);
+
+    projects.delete(project.id, project.id);
+    expect(projects.list()).toEqual([]);
+
+    const imported = backups.importPortable(portable, backup.sha256);
+    expect(imported).toMatchObject({
+      id: project.id,
+      name: 'Backup Project',
+      description: 'Sebelum backup.',
+    });
+    expect(readFileSync(backups.download(project.id, backup.id).path).equals(portable)).toBe(true);
+    expect(
+      readFileSync(
+        join(databases.projectSubpath(project.id, 'source-docs'), source.storedName),
+      ).equals(source.content),
+    ).toBe(true);
+    expect(audit.list(project.id).some((entry) => entry.action === 'project.backup_imported')).toBe(
+      true,
+    );
+    expect(() => backups.importPortable(portable, backup.sha256)).toThrow(ConflictException);
+  });
 });
 
 function createProject(projects: ProjectsService) {
@@ -111,6 +146,38 @@ function createProject(projects: ProjectsService) {
     classification: 'public',
     retentionDays: 180,
   });
+}
+
+function addSourceDocument(databases: DatabaseManagerService, projectId: string) {
+  const content = Buffer.from('# Ketentuan Sintetis\n\nKewajiban pelaporan.', 'utf8');
+  const sha256 = createHash('sha256').update(content).digest('hex');
+  const storedName = `${sha256}.md`;
+  const id = randomUUID();
+  const now = new Date().toISOString();
+  const record = {
+    id,
+    projectId,
+    originalName: 'ketentuan-sintetis.md',
+    storedName,
+    kind: 'md',
+    sha256,
+    sizeBytes: content.length,
+    status: 'ready',
+    warnings: [],
+    importedAt: now,
+  };
+  writeFileSync(join(databases.projectSubpath(projectId, 'source-docs'), storedName), content, {
+    flag: 'wx',
+    mode: 0o600,
+  });
+  databases
+    .get(projectId)
+    .prepare(
+      `INSERT INTO documents(id, project_id, sha256, status, data_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(id, projectId, sha256, 'ready', JSON.stringify(record), now, now);
+  return { content, storedName };
 }
 
 function restoreEnvironment(name: string, value: string | undefined): void {

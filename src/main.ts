@@ -30,7 +30,8 @@ async function bootstrap(): Promise<void> {
       callback(new Error('Origin ditolak.'), false);
     },
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
-    allowedHeaders: ['content-type', 'x-regusim-token', 'idempotency-key'],
+    allowedHeaders: ['content-type', 'x-regusim-token', 'idempotency-key', 'x-content-sha256'],
+    exposedHeaders: ['content-disposition', 'content-length', 'x-content-sha256'],
     credentials: false,
     maxAge: 600,
   });

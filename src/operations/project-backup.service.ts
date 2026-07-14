@@ -3,6 +3,7 @@ import {
   Injectable,
   InternalServerErrorException,
   NotFoundException,
+  PayloadTooLargeException,
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
@@ -36,6 +37,7 @@ import { ProjectsService } from '../projects/projects.service';
 const BACKUP_FORMAT = 'regusim-project-backup';
 const BACKUP_FORMAT_VERSION = 1;
 const MAX_MANIFEST_BYTES = 5 * 1024 * 1024;
+const MAX_PORTABLE_BACKUP_BYTES = 250 * 1024 * 1024;
 const STORED_DOCUMENT_PATTERN = /^[a-f0-9]{64}\.(pdf|txt|md)$/;
 const PACKAGE_MAGIC = Buffer.from('REGUSIM_BACKUP_V1\n', 'ascii');
 const PACKAGE_METADATA_FILENAME = 'package.json';
@@ -98,6 +100,13 @@ interface VerifiedBackup {
 export interface DownloadedBackup {
   backup: BackupResponse;
   path: string;
+}
+
+interface ParsedPortablePackage {
+  manifest: BackupManifest;
+  manifestBytes: Buffer;
+  database: Buffer;
+  sourceDocuments: Array<{ filename: string; content: Buffer }>;
 }
 
 @Injectable()
@@ -223,6 +232,68 @@ export class ProjectBackupService {
       backup: responseFromPackage(verified.manifest, metadata),
       path,
     };
+  }
+
+  importPortable(content: Buffer, expectedSha256?: string): ProjectSummary {
+    if (content.length > MAX_PORTABLE_BACKUP_BYTES) {
+      throw new PayloadTooLargeException({
+        code: 'BACKUP_TOO_LARGE',
+        message: `Package backup melebihi ${MAX_PORTABLE_BACKUP_BYTES} bytes.`,
+      });
+    }
+    const packageSha256 = createHash('sha256').update(content).digest('hex');
+    if (expectedSha256 && packageSha256 !== expectedSha256.toLowerCase()) {
+      throw invalidBackup('Checksum package tidak cocok dengan header x-content-sha256.');
+    }
+    const parsed = parsePortablePackage(content);
+    const projectId = parsed.manifest.projectId;
+    const target = this.databases.projectDirectory(projectId);
+    if (existsSync(target)) {
+      throw new ConflictException({
+        code: 'BACKUP_PROJECT_EXISTS',
+        message: 'Project tujuan sudah ada; import tidak akan menimpanya.',
+      });
+    }
+    const projectsRoot = resolve(target, '..');
+    const staging = resolve(projectsRoot, `.import-${projectId}-${randomUUID()}`);
+    assertContained(projectsRoot, staging);
+    mkdirSync(staging, { recursive: false, mode: 0o700 });
+    let installed = false;
+    try {
+      materializeImportedProject(staging, parsed, content, packageSha256);
+      verifyBackupDatabase(
+        join(staging, 'project.sqlite'),
+        parsed.manifest,
+        parsed.manifest.sourceDocuments.map((document) => document.filename),
+      );
+      renameSync(staging, target);
+      installed = true;
+      const database = this.databases.get(projectId);
+      assertDatabaseIntegrity(database, projectId);
+      this.audit.append(projectId, {
+        action: 'project.backup_imported',
+        objectType: 'backup',
+        objectId: parsed.manifest.id,
+        details: {
+          packageSha256,
+          packageSizeBytes: content.length,
+          originalCreatedAt: parsed.manifest.createdAt,
+        },
+      });
+      return this.projects.getSummary(projectId);
+    } catch (error) {
+      this.databases.close(projectId);
+      if (installed && existsSync(target)) removeDirectory(projectsRoot, target);
+      if (existsSync(staging)) removeDirectory(projectsRoot, staging);
+      if (
+        error instanceof ConflictException ||
+        error instanceof UnprocessableEntityException ||
+        error instanceof PayloadTooLargeException
+      ) {
+        throw error;
+      }
+      throw invalidBackup(`Import backup gagal: ${safeErrorMessage(error)}`);
+    }
   }
 
   private createBackup(projectId: string): BackupResponse {
@@ -415,6 +486,114 @@ function responseFromPackage(
   };
 }
 
+function parsePortablePackage(content: Buffer): ParsedPortablePackage {
+  if (content.length < PACKAGE_MAGIC.length + 8) {
+    throw invalidBackup('Package backup terlalu pendek.');
+  }
+  let offset = 0;
+  const take = (size: number, label: string): Buffer => {
+    if (!Number.isSafeInteger(size) || size < 0 || offset + size > content.length) {
+      throw invalidBackup(`${label} dalam package backup terpotong.`);
+    }
+    const value = content.subarray(offset, offset + size);
+    offset += size;
+    return value;
+  };
+  if (!take(PACKAGE_MAGIC.length, 'Magic bytes').equals(PACKAGE_MAGIC)) {
+    throw invalidBackup('Magic bytes package backup tidak valid.');
+  }
+  const manifestLength = take(8, 'Ukuran manifest').readBigUInt64BE();
+  if (manifestLength < 1n || manifestLength > BigInt(MAX_MANIFEST_BYTES)) {
+    throw invalidBackup('Ukuran manifest dalam package backup tidak valid.');
+  }
+  const manifestBytes = take(Number(manifestLength), 'Manifest');
+  let raw: unknown;
+  try {
+    raw = JSON.parse(manifestBytes.toString('utf8')) as unknown;
+  } catch {
+    throw invalidBackup('Manifest dalam package backup bukan JSON yang valid.');
+  }
+  const parsedManifest = backupManifestSchema.safeParse(raw);
+  if (!parsedManifest.success) {
+    throw invalidBackup('Struktur manifest dalam package backup tidak valid.');
+  }
+  const manifest = parsedManifest.data;
+  if (manifest.schemaVersion > CURRENT_SCHEMA_VERSION) {
+    throw invalidBackup('Schema package backup lebih baru dari versi aplikasi ini.');
+  }
+  const database = take(manifest.database.sizeBytes, 'Database');
+  if (createHash('sha256').update(database).digest('hex') !== manifest.database.sha256) {
+    throw invalidBackup('Checksum database dalam package backup tidak cocok.');
+  }
+  const sourceDocuments = manifest.sourceDocuments.map((document) => {
+    const documentContent = take(document.sizeBytes, `Source document ${document.filename}`);
+    if (createHash('sha256').update(documentContent).digest('hex') !== document.sha256) {
+      throw invalidBackup(`Checksum source document ${document.filename} tidak cocok.`);
+    }
+    return { filename: document.filename, content: documentContent };
+  });
+  if (offset !== content.length) {
+    throw invalidBackup('Package backup memuat trailing bytes yang tidak terdaftar.');
+  }
+  return { manifest, manifestBytes, database, sourceDocuments };
+}
+
+function materializeImportedProject(
+  staging: string,
+  parsed: ParsedPortablePackage,
+  packageContent: Buffer,
+  packageSha256: string,
+): void {
+  const sourceRoot = join(staging, 'source-docs');
+  const exportsRoot = join(staging, 'exports');
+  const backupsRoot = join(staging, 'backups');
+  const diagnosticsRoot = join(staging, 'diagnostics');
+  for (const directory of [sourceRoot, exportsRoot, backupsRoot, diagnosticsRoot]) {
+    assertContained(staging, directory);
+    mkdirSync(directory, { recursive: false, mode: 0o700 });
+  }
+  const databasePath = join(staging, 'project.sqlite');
+  writeFileSync(databasePath, parsed.database, { flag: 'wx', mode: 0o600 });
+  for (const document of parsed.sourceDocuments) {
+    const path = resolve(sourceRoot, document.filename);
+    assertContained(sourceRoot, path);
+    writeFileSync(path, document.content, { flag: 'wx', mode: 0o600 });
+  }
+
+  const filename = `${parsed.manifest.id}.regusim-backup`;
+  const retainedBackup = resolve(backupsRoot, filename);
+  assertContained(backupsRoot, retainedBackup);
+  mkdirSync(retainedBackup, { recursive: false, mode: 0o700 });
+  const retainedSources = join(retainedBackup, 'source-docs');
+  mkdirSync(retainedSources, { recursive: false, mode: 0o700 });
+  copyFileSync(databasePath, join(retainedBackup, 'project.sqlite'), constants.COPYFILE_EXCL);
+  chmodSync(join(retainedBackup, 'project.sqlite'), 0o600);
+  for (const document of parsed.sourceDocuments) {
+    const retained = resolve(retainedSources, document.filename);
+    assertContained(retainedSources, retained);
+    copyFileSync(resolve(sourceRoot, document.filename), retained, constants.COPYFILE_EXCL);
+    chmodSync(retained, 0o600);
+  }
+  writeFileSync(join(retainedBackup, 'manifest.json'), parsed.manifestBytes, {
+    flag: 'wx',
+    mode: 0o600,
+  });
+  const packagePath = join(retainedBackup, filename);
+  writeFileSync(packagePath, packageContent, { flag: 'wx', mode: 0o600 });
+  const metadata: BackupPackageMetadata = {
+    filename,
+    manifestSha256: createHash('sha256').update(parsed.manifestBytes).digest('hex'),
+    sha256: packageSha256,
+    sizeBytes: packageContent.length,
+  };
+  writeFileSync(
+    join(retainedBackup, PACKAGE_METADATA_FILENAME),
+    `${JSON.stringify(metadata, null, 2)}\n`,
+    { flag: 'wx', mode: 0o600 },
+  );
+  verifyPortablePackage(packagePath, parsed.manifest, metadata);
+}
+
 function loadPackageMetadata(directory: string, manifest: BackupManifest): BackupPackageMetadata {
   const path = join(directory, PACKAGE_METADATA_FILENAME);
   assertRegularFile(path, 'Metadata package backup tidak ditemukan.');
@@ -603,6 +782,7 @@ function verifyBackupDatabase(
     enableForeignKeyConstraints: true,
   });
   try {
+    database.exec('PRAGMA trusted_schema = OFF;');
     assertDatabaseIntegrity(database, manifest.projectId);
     const schema = database.prepare('PRAGMA user_version').get() as { user_version: number };
     if (schema.user_version !== manifest.schemaVersion) {
@@ -639,9 +819,26 @@ function assertDatabaseIntegrity(database: DatabaseSync, projectId: string): voi
   if (foreignKeyErrors.length > 0) {
     throw invalidBackup('Pemeriksaan foreign key SQLite gagal.');
   }
-  const project = database.prepare('SELECT id FROM projects WHERE id = ?').get(projectId);
-  if (!project) {
+  const projects = database
+    .prepare(
+      `SELECT id, json_extract(data_json, '$.id') AS json_id
+       FROM projects`,
+    )
+    .all() as unknown as Array<{ id: string; json_id: string | null }>;
+  if (projects.length !== 1 || projects[0]?.id !== projectId || projects[0].json_id !== projectId) {
     throw invalidBackup('Database backup tidak memuat project yang sesuai.');
+  }
+  const executableSchemaObjects = database
+    .prepare("SELECT type, name FROM sqlite_schema WHERE type IN ('trigger', 'view')")
+    .all();
+  if (executableSchemaObjects.length > 0) {
+    throw invalidBackup('Database backup memuat trigger atau view yang tidak diizinkan.');
+  }
+  const activeJobs = database
+    .prepare("SELECT COUNT(*) AS count FROM jobs WHERE status IN ('queued', 'running')")
+    .get() as { count: number };
+  if (Number(activeJobs.count) > 0) {
+    throw invalidBackup('Database backup memuat job aktif yang tidak aman untuk dipulihkan.');
   }
 }
 

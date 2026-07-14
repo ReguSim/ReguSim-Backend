@@ -246,6 +246,13 @@
     },
     {
       "method": "POST",
+      "path": "/backups/import",
+      "auth": true,
+      "request": "multipart field backup; optional x-content-sha256 header",
+      "response": "ProjectSummary"
+    },
+    {
+      "method": "POST",
       "path": "/projects/:projectId/restore",
       "auth": true,
       "request": "RestoreRequest",
