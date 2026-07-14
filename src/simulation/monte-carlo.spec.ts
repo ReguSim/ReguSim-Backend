@@ -80,6 +80,10 @@ describe('Monte Carlo aggregation', () => {
       { key: 'readiness', meanContribution: 4 / 6 },
     ]);
     expect(aggregate.incompleteRunCount).toBe(1);
+    expect(aggregate.sensitivity).toMatchObject({
+      performed: false,
+      reason: 'APPLICATION_LAYER_NOT_RUN',
+    });
     expect(aggregate.generatedAt).toBe('2026-07-14T12:00:00.000Z');
     expect(aggregate.disclaimer).toMatch(/bukan probabilitas dunia nyata/i);
   });
@@ -97,6 +101,7 @@ describe('Monte Carlo aggregation', () => {
     ).toBe(true);
     expect(aggregate.bottlenecks).toEqual([]);
     expect(aggregate.topDrivers).toEqual([]);
+    expect(aggregate.sensitivity.performed).toBe(false);
     expect(assignment.medianDaysToCompliant).toBeNull();
   });
 

@@ -48,6 +48,18 @@ describe('SimulationsService', () => {
     });
     expect(result.aggregate).toMatchObject({ runCount: 4, cancelled: false });
     expect(result.aggregate?.assignments).toHaveLength(1);
+    expect(result.aggregate?.sensitivity).toMatchObject({
+      performed: true,
+      complete: true,
+      commonSeedSequence: true,
+      runsPerArm: 4,
+      factorCap: 6,
+      evaluatedFactorCount: 6,
+      totalAdditionalRuns: 48,
+      maximumAdditionalRuns: 360,
+      capped: true,
+    });
+    expect(result.aggregate?.sensitivity.effects).toHaveLength(6);
     expect(fixture.jobs.get(result.jobId)).toMatchObject({
       status: 'completed',
       progress: 1,
@@ -80,6 +92,7 @@ describe('SimulationsService', () => {
         assignments: fixture.simulations.getResults(second.id).aggregate?.assignments,
         bottlenecks: fixture.simulations.getResults(second.id).aggregate?.bottlenecks,
         topDrivers: fixture.simulations.getResults(second.id).aggregate?.topDrivers,
+        sensitivity: fixture.simulations.getResults(second.id).aggregate?.sensitivity,
       }),
     );
   });
@@ -96,6 +109,11 @@ describe('SimulationsService', () => {
       runCount: 1_000,
     });
     expect(cancelled.aggregate).toMatchObject({ runCount: 0, cancelled: true });
+    expect(cancelled.aggregate?.sensitivity).toMatchObject({
+      performed: false,
+      cancelled: true,
+      reason: 'BATCH_CANCELLED',
+    });
     expect(fixture.jobs.get(started.jobId)).toMatchObject({
       status: 'cancelled',
       cancelRequested: true,
