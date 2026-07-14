@@ -66,7 +66,11 @@ describe('SimulationsService', () => {
     expect(result.traces.runs.map((run) => run.seed)).toEqual(
       [0, 1, 2, 3].map((runIndex) => fixture.simulations.getTrace(started.id, runIndex).seed),
     );
-    expect(result.traces.outlierRuns.every((run) => result.aggregate.outlierRunIndices.includes(run.runIndex))).toBe(true);
+    expect(
+      result.traces.outlierRuns.every((run) =>
+        result.aggregate.outlierRunIndices.includes(run.runIndex),
+      ),
+    ).toBe(true);
     expect(fixture.jobs.get(result.jobId)).toMatchObject({
       status: 'completed',
       progress: 1,
@@ -125,5 +129,66 @@ describe('SimulationsService', () => {
       status: 'cancelled',
       cancelRequested: true,
     });
+  });
+
+  it('reconciles an interrupted persisted batch and its partial runs after restart', async () => {
+    const started = fixture.simulations.start(scenarioId, { runCount: 2, seed: 909 });
+    await fixture.simulations.waitForIdle(started.id);
+    const completed = fixture.simulations.getProgress(started.id);
+    const database = fixture.databases.get(fixture.ids.projectId);
+    database
+      .prepare('DELETE FROM simulation_runs WHERE batch_id = ? AND run_index > 0')
+      .run(started.id);
+    const row = database
+      .prepare('SELECT data_json FROM simulation_batches WHERE id = ?')
+      .get(started.id) as { data_json: string };
+    const interrupted = {
+      ...(JSON.parse(row.data_json) as Record<string, unknown>),
+      status: 'running',
+      completedRuns: 1,
+      aggregate: null,
+      completedAt: null,
+      failure: null,
+    };
+    database
+      .prepare(
+        'UPDATE simulation_batches SET status = ?, data_json = ?, updated_at = ? WHERE id = ?',
+      )
+      .run('running', JSON.stringify(interrupted), new Date().toISOString(), started.id);
+    fixture.jobs.update(completed.jobId, {
+      status: 'running',
+      phase: 'monte-carlo:1/2',
+      progress: 0.4,
+      completedAt: null,
+      errorCode: null,
+      errorMessage: null,
+    });
+
+    expect(fixture.simulations.reconcileInterruptedBatches()).toBe(1);
+    const recovered = fixture.simulations.getProgress(started.id);
+    expect(recovered).toMatchObject({
+      status: 'failed',
+      completedRuns: 1,
+      completedAt: expect.any(String),
+      aggregate: {
+        runCount: 1,
+        sensitivity: {
+          performed: false,
+          reason: 'PROCESS_RESTARTED',
+        },
+      },
+    });
+    expect(fixture.jobs.get(completed.jobId)).toMatchObject({
+      status: 'failed',
+      errorCode: 'PROCESS_RESTARTED',
+      completedAt: expect.any(String),
+    });
+    expect(fixture.simulations.getResults(started.id).traces.runs).toHaveLength(1);
+    expect(
+      fixture.audit
+        .list(fixture.ids.projectId)
+        .some((entry) => entry.action === 'simulation.interrupted_by_restart'),
+    ).toBe(true);
+    expect(fixture.simulations.reconcileInterruptedBatches()).toBe(0);
   });
 });

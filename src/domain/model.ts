@@ -422,7 +422,11 @@ export interface SensitivityEffect {
 }
 
 export type SensitivityNotPerformedReason =
-  'APPLICATION_LAYER_NOT_RUN' | 'NO_BASELINE_RUNS' | 'NO_VARIABLE_FACTORS' | 'BATCH_CANCELLED';
+  | 'APPLICATION_LAYER_NOT_RUN'
+  | 'NO_BASELINE_RUNS'
+  | 'NO_VARIABLE_FACTORS'
+  | 'BATCH_CANCELLED'
+  | 'PROCESS_RESTARTED';
 
 export interface SensitivityAnalysis {
   method: 'one_at_a_time';

@@ -1,4 +1,9 @@
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  ConflictException,
+  Injectable,
+  NotFoundException,
+  type OnModuleInit,
+} from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import type { z } from 'zod';
 import type {
@@ -62,7 +67,7 @@ export interface ReplayVerificationResponse {
 }
 
 @Injectable()
-export class SimulationsService {
+export class SimulationsService implements OnModuleInit {
   private readonly activeTasks = new Map<string, Promise<void>>();
 
   constructor(
@@ -73,6 +78,52 @@ export class SimulationsService {
     private readonly scenarios: ScenariosService,
     private readonly executor: SimulationBatchExecutor,
   ) {}
+
+  onModuleInit(): void {
+    this.reconcileInterruptedBatches();
+  }
+
+  reconcileInterruptedBatches(): number {
+    let recoveredCount = 0;
+    for (const projectId of this.databases.listProjectIds()) {
+      const interrupted = readJsonRows<PersistedSimulationBatch>(
+        this.databases.get(projectId),
+        `SELECT data_json FROM simulation_batches
+         WHERE project_id = ? AND status IN ('queued', 'running')
+         ORDER BY created_at`,
+        projectId,
+      );
+      for (const current of interrupted) {
+        const runs = this.listRuns(current);
+        const aggregate = aggregateRuns(current.snapshot, runs, current.seedBase);
+        aggregate.sensitivity = notPerformedSensitivity(current.seedBase, 'PROCESS_RESTARTED');
+        const completedAt = new Date().toISOString();
+        const message =
+          'Proses lokal berhenti sebelum simulasi selesai. Hasil parsial hanya untuk diagnosis; jalankan batch baru.';
+        this.jobs.fail(current.jobId, 'PROCESS_RESTARTED', message);
+        const recovered = this.updateBatch(current, {
+          status: 'failed',
+          completedRuns: runs.length,
+          aggregate,
+          completedAt,
+          failure: { code: 'PROCESS_RESTARTED', message },
+        });
+        this.audit.append(projectId, {
+          action: 'simulation.interrupted_by_restart',
+          objectType: 'simulation_batch',
+          objectId: recovered.id,
+          after: this.toResponse(recovered),
+          details: {
+            completedRuns: runs.length,
+            requestedRuns: recovered.runCount,
+            errorCode: 'PROCESS_RESTARTED',
+          },
+        });
+        recoveredCount += 1;
+      }
+    }
+    return recoveredCount;
+  }
 
   start(
     scenarioId: string,
