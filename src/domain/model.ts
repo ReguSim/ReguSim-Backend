@@ -320,10 +320,12 @@ export interface TransitionTrace {
   ruleId: string;
   ruleSetVersion: string;
   factors: FactorSnapshot;
+  transitionProbability: number;
   sampledValue: number | null;
   seed: number;
   reasonCode: string;
   evidenceIds: Id[];
+  assumptionIds: string[];
 }
 
 export interface EventTrace {
@@ -331,6 +333,8 @@ export interface EventTrace {
   sampledSeverity: number;
   affectedAssignmentIds: Id[];
   generatedEventIds: Id[];
+  deduplicationKey: string;
+  propagationLimited: boolean;
 }
 
 export interface SimulationSnapshot {
@@ -341,6 +345,11 @@ export interface SimulationSnapshot {
   relationships: Relationship[];
   ruleSet: RuleSet;
   documentHashes: string[];
+  evidenceSnapshotVersion: string;
+  stakeholderModelVersion: string;
+  compilerVersion: string;
+  modelManifest: { provider: string; model: string; version: string } | null;
+  embeddingManifest: { provider: string; model: string; version: string } | null;
   applicationVersion: string;
   locale: string;
   timezone: string;
