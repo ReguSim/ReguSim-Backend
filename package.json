@@ -31,7 +31,7 @@
     "@nestjs/platform-fastify": "^11.1.6",
     "cross-env": "^10.0.0",
     "fastify": "^5.10.0",
-    "pdf-parse": "1.1.1",
+    "pdfjs-dist": "^5.4.149",
     "pdfkit": "^0.17.2",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.2",
