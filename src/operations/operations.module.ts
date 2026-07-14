@@ -4,11 +4,13 @@ import { OperationsController } from './operations.controller';
 import { ProjectBackupService } from './project-backup.service';
 import { DiagnosticsController } from './diagnostics.controller';
 import { DiagnosticsService } from './diagnostics.service';
+import { ReportingModule } from '../reporting/reporting.module';
+import { ProjectExportService } from './project-export.service';
 
 @Module({
-  imports: [ProjectsModule],
+  imports: [ProjectsModule, ReportingModule],
   controllers: [OperationsController, DiagnosticsController],
-  providers: [ProjectBackupService, DiagnosticsService],
-  exports: [ProjectBackupService, DiagnosticsService],
+  providers: [ProjectBackupService, DiagnosticsService, ProjectExportService],
+  exports: [ProjectBackupService, DiagnosticsService, ProjectExportService],
 })
 export class OperationsModule {}

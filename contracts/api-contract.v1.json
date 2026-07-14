@@ -52,6 +52,7 @@
     { "method": "GET", "path": "/simulations/:simulationId/entities/:stakeholderId/chat", "auth": true, "response": "ChatResponse" },
     { "method": "POST", "path": "/simulations/:simulationId/entities/:stakeholderId/chat", "auth": true, "request": "ChatRequest", "response": "ChatResponse" },
     { "method": "POST", "path": "/projects/:projectId/export", "auth": true, "request": "ExportProjectRequest", "response": "ExportArtifactResponse[]" },
+    { "method": "GET", "path": "/projects/:projectId/artifacts/:artifactId/download", "auth": true, "response": "binary", "binary": true },
     { "method": "POST", "path": "/projects/:projectId/backup", "auth": true, "request": "BackupRequest", "response": "BackupResponse" },
     { "method": "POST", "path": "/projects/:projectId/restore", "auth": true, "request": "RestoreRequest", "response": "ProjectSummary" },
     { "method": "POST", "path": "/diagnostics", "auth": true, "request": "DiagnosticsRequest", "response": "DiagnosticBundleResponse" },

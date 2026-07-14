@@ -371,8 +371,13 @@ export interface ChatMessageResponse {
 
 export interface ExportArtifactResponse {
   id: string;
+  projectId: string;
+  simulationBatchId: string;
+  reportId: string;
   kind: 'markdown' | 'pdf';
   filename: string;
+  contentType: 'text/markdown; charset=utf-8' | 'application/pdf';
+  downloadPath: string;
   sha256: string;
   sizeBytes: number;
   createdAt: string;
