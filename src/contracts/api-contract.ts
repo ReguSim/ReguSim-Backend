@@ -117,6 +117,10 @@ export interface EvidenceSnapshotResponse {
   acceptedCandidateIds: string[];
   stakeholderModelVersion: string;
   createdAt: string;
+  /** Optional only while reading pre-v2 local snapshots; API serializers normalize it. */
+  valid?: boolean;
+  invalidatedAt?: string | null;
+  invalidationReason?: string | null;
 }
 
 export interface ScenarioValidationResponse {

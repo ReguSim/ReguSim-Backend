@@ -24,6 +24,7 @@ import type {
 } from '../domain/schemas';
 import { AuditService } from '../persistence/audit.service';
 import { DatabaseManagerService } from '../persistence/database-manager.service';
+import { EvidenceStateService } from '../persistence/evidence-state.service';
 import { json, readJsonRow, readJsonRows, transaction } from '../persistence/json-store';
 
 type CreateProjectInput = z.infer<typeof createProjectSchema>;
@@ -34,6 +35,7 @@ export class ProjectsService {
   constructor(
     private readonly databases: DatabaseManagerService,
     private readonly audit: AuditService,
+    private readonly evidenceState?: EvidenceStateService,
   ) {}
 
   create(input: CreateProjectInput): ProjectSummary {
@@ -169,7 +171,9 @@ export class ProjectsService {
       jobs: this.all<JobResponse>(projectId, 'jobs'),
       assumptions: this.all<AssumptionEntry>(projectId, 'assumptions'),
       auditEntries: this.audit.list(projectId),
-      evidenceSnapshot: latestSnapshot,
+      evidenceSnapshot: latestSnapshot
+        ? this.evidenceState?.decorate(projectId, latestSnapshot) ?? normalizeEvidence(latestSnapshot)
+        : null,
       latestSimulationBatchId: latestBatch?.id ?? null,
     };
   }
@@ -251,4 +255,13 @@ export class ProjectsService {
       projectId,
     );
   }
+}
+
+function normalizeEvidence(snapshot: EvidenceSnapshotResponse): EvidenceSnapshotResponse {
+  return {
+    ...snapshot,
+    valid: snapshot.valid ?? true,
+    invalidatedAt: snapshot.invalidatedAt ?? null,
+    invalidationReason: snapshot.invalidationReason ?? null,
+  };
 }

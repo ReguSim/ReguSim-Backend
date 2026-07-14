@@ -18,6 +18,7 @@ import { RuntimeConfigService } from '../config/runtime-config.service';
 import { JobsService } from '../jobs/jobs.service';
 import { AuditService } from '../persistence/audit.service';
 import { DatabaseManagerService } from '../persistence/database-manager.service';
+import { EvidenceStateService } from '../persistence/evidence-state.service';
 import { json, readJsonRow, readJsonRows, transaction } from '../persistence/json-store';
 import { ProjectsService } from '../projects/projects.service';
 import { DocumentParserService } from './document-parser.service';
@@ -39,6 +40,7 @@ export class DocumentsService {
     private readonly jobs: JobsService,
     private readonly parser: DocumentParserService,
     private readonly audit: AuditService,
+    private readonly evidenceState: EvidenceStateService,
   ) {}
 
   queueImport(
@@ -130,6 +132,7 @@ export class DocumentsService {
       after: updated,
       details: { filename: current.originalName },
     });
+    this.evidenceState.invalidate(projectId, 'document_metadata_updated', documentId);
     return updated;
   }
 
@@ -249,6 +252,7 @@ export class DocumentsService {
       after: { ...document, storedName: '[immutable-source]' },
       details: { filename: originalName, sha256, sizeBytes: buffer.length },
     });
+    this.evidenceState.invalidate(projectId, 'document_imported', document.id);
     return document;
   }
 
@@ -328,6 +332,7 @@ export class DocumentsService {
           hasTextLayer: parsed.hasTextLayer,
         },
       });
+      this.evidenceState.invalidate(projectId, 'document_reparsed', documentId);
       this.jobs.complete(jobId, documentId);
     } catch (error) {
       const document = this.get(projectId, documentId);

@@ -16,10 +16,12 @@ import type {
   Stakeholder,
   StakeholderObligation,
 } from '../domain/model';
+import { DEFAULT_RULE_SET } from '../domain/model';
 import type { reviewCandidateSchema } from '../domain/schemas';
 import { JobsService } from '../jobs/jobs.service';
 import { AuditService } from '../persistence/audit.service';
 import { DatabaseManagerService } from '../persistence/database-manager.service';
+import { EvidenceStateService } from '../persistence/evidence-state.service';
 import { json, readJsonRow, readJsonRows, transaction } from '../persistence/json-store';
 import { ProjectsService } from '../projects/projects.service';
 
@@ -67,6 +69,7 @@ export class CompilerService {
     private readonly jobs: JobsService,
     private readonly model: ModelGatewayService,
     private readonly audit: AuditService,
+    private readonly evidenceState: EvidenceStateService,
   ) {}
 
   queue(projectId: string, idempotencyKey?: string) {
@@ -159,6 +162,7 @@ export class CompilerService {
       after: updated,
       details: { modality: updated.modality },
     });
+    this.evidenceState.invalidate(projectId, 'compiler_candidate_reviewed', candidateId);
     return updated;
   }
 
@@ -181,8 +185,15 @@ export class CompilerService {
       });
     }
     const documents = database
-      .prepare('SELECT sha256, status FROM documents WHERE project_id = ? ORDER BY sha256')
-      .all(projectId) as unknown as Array<{ sha256: string; status: string }>;
+      .prepare(
+        `SELECT sha256, status, data_json FROM documents
+         WHERE project_id = ? ORDER BY sha256, id`,
+      )
+      .all(projectId) as unknown as Array<{
+      sha256: string;
+      status: string;
+      data_json: string;
+    }>;
     const documentHashes = documents
       .filter((document) => document.status === 'ready' || document.status === 'needs_review')
       .map((document) => document.sha256);
@@ -192,15 +203,38 @@ export class CompilerService {
         message: 'Belum ada dokumen yang selesai diparsing.',
       });
     }
-    const stakeholderData = database
-      .prepare('SELECT data_json FROM stakeholders WHERE project_id = ? ORDER BY id')
-      .all(projectId) as unknown as Array<{ data_json: string }>;
+    const domainTables = [
+      'stakeholders',
+      'obligations',
+      'relationships',
+      'stakeholder_obligations',
+      'assumptions',
+    ] as const;
+    const modelData = Object.fromEntries(
+      domainTables.map((table) => [
+        table,
+        (
+          database
+            .prepare(`SELECT data_json FROM ${table} WHERE project_id = ? ORDER BY id`)
+            .all(projectId) as unknown as Array<{ data_json: string }>
+        ).map((row) => row.data_json),
+      ]),
+    );
     const digest = createHash('sha256')
       .update(
         json({
           documentHashes,
-          acceptedCandidateIds: accepted.map((candidate) => candidate.id).sort(),
-          stakeholders: stakeholderData.map((row) => row.data_json),
+          documents: documents
+            .filter((document) => document.status === 'ready' || document.status === 'needs_review')
+            .map((document) => document.data_json),
+          acceptedCandidates: accepted
+            .map((candidate) => ({
+              ...candidate,
+              reviewerNote: candidate.reviewerNote ?? null,
+            }))
+            .sort((left, right) => left.id.localeCompare(right.id)),
+          modelData,
+          baselineRuleSet: DEFAULT_RULE_SET,
           compilerVersion: 'regusim-regulatory-compiler/1.0.0',
         }),
       )
@@ -213,7 +247,7 @@ export class CompilerService {
       version,
     );
     if (existing) {
-      return existing;
+      return this.evidenceState.decorate(projectId, existing);
     }
     const snapshot: EvidenceSnapshotResponse = {
       version,
@@ -222,6 +256,9 @@ export class CompilerService {
       acceptedCandidateIds: accepted.map((candidate) => candidate.id).sort(),
       stakeholderModelVersion: `sm-${digest.slice(20, 40)}`,
       createdAt: new Date().toISOString(),
+      valid: true,
+      invalidatedAt: null,
+      invalidationReason: null,
     };
     database
       .prepare(

@@ -258,6 +258,24 @@ export const MIGRATIONS: Migration[] = [
       CREATE INDEX idx_messages_chat ON chat_messages(chat_id, created_at);
     `,
   },
+  {
+    version: 2,
+    name: 'evidence_snapshot_invalidation_log',
+    sql: `
+      CREATE TABLE evidence_snapshot_invalidations (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        snapshot_version TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        object_id TEXT,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
+        UNIQUE(project_id, snapshot_version, reason, object_id)
+      ) STRICT;
+      CREATE INDEX idx_snapshot_invalidations_project
+        ON evidence_snapshot_invalidations(project_id, created_at);
+    `,
+  },
 ];
 
 export const CURRENT_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;
