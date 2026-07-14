@@ -1,12 +1,25 @@
-import { Controller, Get } from '@nestjs/common';
+import { Controller, Get, Optional } from '@nestjs/common';
 import { DatabaseSync } from 'node:sqlite';
-import { API_CONTRACT_VERSION, envelope, type RuntimeResponse } from '../contracts/api-contract';
+import {
+  API_CONTRACT_VERSION,
+  envelope,
+  type RuntimeModelReadiness,
+  type RuntimeResponse,
+} from '../contracts/api-contract';
 import { PublicRoute } from '../common/public-route';
 import { RuntimeConfigService } from '../config/runtime-config.service';
+import { OllamaModelRegistryService } from '../ai/ollama-model-registry.service';
 
 @Controller()
 export class SystemController {
-  constructor(private readonly config: RuntimeConfigService) {}
+  private readonly registry: OllamaModelRegistryService;
+
+  constructor(
+    private readonly config: RuntimeConfigService,
+    @Optional() registry?: OllamaModelRegistryService,
+  ) {
+    this.registry = registry ?? new OllamaModelRegistryService(config);
+  }
 
   @Get('health')
   @PublicRoute()
@@ -28,83 +41,69 @@ export class SystemController {
   @Get('runtime')
   async runtime() {
     const sqliteVersion = sqliteVersionOfRuntime();
-    const model = await this.probeModel();
+    const [generation, embedding] = await Promise.all([
+      this.probeModel(
+        this.config.ollamaModel,
+        this.config.ollamaModelDigest,
+        'generation/explanation',
+      ),
+      this.probeModel(
+        this.config.ollamaEmbeddingModel,
+        this.config.ollamaEmbeddingModelDigest,
+        'embedding/semantic retrieval',
+      ),
+    ]);
+    const model: RuntimeResponse['model'] = {
+      status: generation.status,
+      provider: generation.provider,
+      model: generation.model,
+      reason: generation.reason,
+    };
     const response: RuntimeResponse = {
-      status: model.status === 'ready' ? 'ready' : 'degraded',
+      status: generation.status === 'ready' && embedding.status === 'ready' ? 'ready' : 'degraded',
       apiVersion: '0.1.0',
       apiContractVersion: API_CONTRACT_VERSION,
       mode: this.config.mode,
       database: { status: 'ready', engine: 'node:sqlite', sqliteVersion },
       model,
+      models: { generation, embedding },
       security: { loopbackOnly: true, tokenRequired: true, telemetryEnabled: false },
     };
     return envelope(response);
   }
 
-  private async probeModel(): Promise<RuntimeResponse['model']> {
-    if (!this.config.ollamaModel) {
+  private async probeModel(
+    configuredModel: string | null,
+    configuredDigest: string | null,
+    purpose: string,
+  ): Promise<RuntimeModelReadiness> {
+    if (!configuredModel) {
       return {
         status: 'degraded',
         provider: 'deterministic-fallback',
         model: null,
-        reason: 'REGUSIM_OLLAMA_MODEL belum dikonfigurasi; explanation fallback tetap tersedia.',
+        version: null,
+        reason: `Model ${purpose} belum dikonfigurasi; jalur terkait berjalan degraded.`,
       };
     }
-    try {
-      const response = await fetch(`${this.config.ollamaUrl}/api/tags`, {
-        signal: AbortSignal.timeout(1_500),
-      });
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
-      }
-      const availableModels = ollamaModelNames(await response.json());
-      if (!hasConfiguredModel(availableModels, this.config.ollamaModel)) {
-        return {
-          status: 'degraded',
-          provider: 'deterministic-fallback',
-          model: this.config.ollamaModel,
-          reason: `Model ${this.config.ollamaModel} belum tersedia pada runtime Ollama lokal.`,
-        };
-      }
+    const resolution = await this.registry.resolve(configuredModel, configuredDigest);
+    if (resolution.status === 'ready') {
       return {
         status: 'ready',
         provider: 'ollama',
-        model: this.config.ollamaModel,
+        model: resolution.manifest.model,
+        version: resolution.manifest.version,
         reason: null,
       };
-    } catch {
-      return {
-        status: 'degraded',
-        provider: 'deterministic-fallback',
-        model: this.config.ollamaModel,
-        reason: 'Ollama tidak dapat dijangkau; extraction/narrative fallback digunakan.',
-      };
     }
+    return {
+      status: 'degraded',
+      provider: 'deterministic-fallback',
+      model: configuredModel,
+      version: null,
+      reason: `${purpose}: ${resolution.reason}`,
+    };
   }
-}
-
-function ollamaModelNames(value: unknown): string[] {
-  if (!value || typeof value !== 'object') {
-    return [];
-  }
-  const models = (value as Record<string, unknown>).models;
-  if (!Array.isArray(models)) return [];
-  return models.flatMap((entry: unknown) => {
-    if (!entry || typeof entry !== 'object') return [];
-    const model = entry as Record<string, unknown>;
-    const candidates = [
-      model.name,
-      model.model,
-    ];
-    return candidates.filter((candidate): candidate is string => typeof candidate === 'string');
-  });
-}
-
-function hasConfiguredModel(available: string[], configured: string): boolean {
-  return available.some(
-    (candidate) =>
-      candidate === configured || (!configured.includes(':') && candidate === `${configured}:latest`),
-  );
 }
 
 function sqliteVersionOfRuntime(): string {

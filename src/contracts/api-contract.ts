@@ -39,6 +39,15 @@ export interface ApiErrorEnvelope {
 
 export type RuntimeComponentStatus = 'ready' | 'degraded' | 'unavailable';
 
+export interface RuntimeModelReadiness {
+  status: RuntimeComponentStatus;
+  provider: 'ollama' | 'deterministic-fallback';
+  model: string | null;
+  /** Exact Ollama digest, never a generation timestamp. */
+  version: string | null;
+  reason: string | null;
+}
+
 export interface RuntimeResponse {
   status: RuntimeComponentStatus;
   apiVersion: string;
@@ -50,6 +59,11 @@ export interface RuntimeResponse {
     provider: 'ollama' | 'deterministic-fallback';
     model: string | null;
     reason: string | null;
+  };
+  /** Detailed readiness; `model` above remains the generation-compatible legacy projection. */
+  models: {
+    generation: RuntimeModelReadiness;
+    embedding: RuntimeModelReadiness;
   };
   security: {
     loopbackOnly: true;

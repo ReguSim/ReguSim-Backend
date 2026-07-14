@@ -15,7 +15,9 @@ export class RuntimeConfigService {
   readonly maxFileBytes: number;
   readonly ollamaUrl: string;
   readonly ollamaModel: string | null;
+  readonly ollamaModelDigest: string | null;
   readonly ollamaEmbeddingModel: string | null;
+  readonly ollamaEmbeddingModelDigest: string | null;
 
   constructor() {
     this.mode = parseMode(process.env.NODE_ENV);
@@ -46,7 +48,23 @@ export class RuntimeConfigService {
       process.env.REGUSIM_OLLAMA_URL ?? 'http://127.0.0.1:11434',
     );
     this.ollamaModel = process.env.REGUSIM_OLLAMA_MODEL?.trim() || null;
+    this.ollamaModelDigest = parseOptionalDigest(
+      process.env.REGUSIM_OLLAMA_MODEL_DIGEST,
+      'REGUSIM_OLLAMA_MODEL_DIGEST',
+    );
     this.ollamaEmbeddingModel = process.env.REGUSIM_OLLAMA_EMBEDDING_MODEL?.trim() || null;
+    this.ollamaEmbeddingModelDigest = parseOptionalDigest(
+      process.env.REGUSIM_OLLAMA_EMBEDDING_MODEL_DIGEST,
+      'REGUSIM_OLLAMA_EMBEDDING_MODEL_DIGEST',
+    );
+    if (this.ollamaModelDigest && !this.ollamaModel) {
+      throw new Error('REGUSIM_OLLAMA_MODEL_DIGEST memerlukan REGUSIM_OLLAMA_MODEL.');
+    }
+    if (this.ollamaEmbeddingModelDigest && !this.ollamaEmbeddingModel) {
+      throw new Error(
+        'REGUSIM_OLLAMA_EMBEDDING_MODEL_DIGEST memerlukan REGUSIM_OLLAMA_EMBEDDING_MODEL.',
+      );
+    }
   }
 
   private resolveSessionToken(): string {
@@ -70,6 +88,18 @@ export class RuntimeConfigService {
       'Development memerlukan REGUSIM_LOCAL_TOKEN minimal 16 karakter. Jangan gunakan token ini di production.',
     );
   }
+}
+
+function parseOptionalDigest(raw: string | undefined, name: string): string | null {
+  if (!raw?.trim()) return null;
+  const normalized = raw
+    .trim()
+    .toLowerCase()
+    .replace(/^sha256:/, '');
+  if (!/^[a-f0-9]{64}$/.test(normalized)) {
+    throw new Error(`${name} harus berupa digest SHA-256 64 karakter hex.`);
+  }
+  return normalized;
 }
 
 function parseMode(value: string | undefined): RuntimeMode {

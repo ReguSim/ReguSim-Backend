@@ -68,7 +68,7 @@ function createConfig(sessionToken: string): RuntimeConfigService {
       'tauri://localhost',
     ]),
     sessionToken,
-  } as RuntimeConfigService;
+  } as unknown as RuntimeConfigService;
 }
 
 function createContext(
