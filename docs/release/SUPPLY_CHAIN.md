@@ -171,4 +171,3 @@ Setiap component final harus muncul dengan version/hash yang benar. Setiap compo
 - [ ] Final SBOM/notices/artifact hashes tercatat pada signed release manifest.
 
 Jika satu item belum mempunyai evidence, release status tetap development/pilot-candidate sesuai risk decision; jangan mengubah checkbox berdasarkan niat.
-

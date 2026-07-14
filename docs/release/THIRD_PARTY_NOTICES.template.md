@@ -1,9 +1,9 @@
 # ReguSim NewGen Third-Party Notices
 
-Release: `<version>`  
-Target: `<os>-<architecture>`  
-Generated/reviewed: `<timestamp>`  
-SBOM SHA-256: `<sha256>`
+- Release: `<version>`
+- Target: `<os>-<architecture>`
+- Generated/reviewed: `<timestamp>`
+- SBOM SHA-256: `<sha256>`
 
 ReguSim NewGen product code is subject to its own proprietary notice. Components listed below remain subject to their respective licenses. This file must be regenerated and reviewed from the exact release SBOM; placeholder entries are not release evidence.
 

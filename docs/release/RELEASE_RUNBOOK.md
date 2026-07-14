@@ -206,4 +206,3 @@ Tidak boleh mengubah release type menjadi lebih tinggi untuk menghindari failed 
 - “Awaiting model/legal/domain/usability/signing approval.”
 
 Hindari “production-ready”, “government-ready”, “validated”, “secure”, “compliant”, atau “signed” tanpa evidence dan scope yang tepat.
-
