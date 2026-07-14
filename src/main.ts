@@ -43,7 +43,7 @@ async function bootstrap(): Promise<void> {
     },
   });
   await app.register(multipart, {
-    limits: { fileSize: config.maxFileBytes, files: 1, fields: 20, parts: 21 },
+    limits: { fileSize: config.maxFileBytes, files: 20, fields: 40, parts: 60 },
   });
   app.useGlobalFilters(new ApiExceptionFilter());
   app.enableShutdownHooks();

@@ -102,6 +102,14 @@ export interface JobResponse {
   completedAt: string | null;
 }
 
+export interface DocumentImportBatchResponse {
+  jobs: JobResponse[];
+  manifest: {
+    updated: DocumentRecord[];
+    errors: Array<{ filename: string; code: string; message: string }>;
+  } | null;
+}
+
 export interface EvidenceSnapshotResponse {
   version: string;
   projectId: string;

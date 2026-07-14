@@ -87,6 +87,29 @@ export const updateDocumentMetadataSchema = z
   })
   .strict();
 
+export const documentUploadSchema = z
+  .object({
+    filename: nonEmpty.max(500),
+    contentBase64: nonEmpty.max(350_000_000),
+  })
+  .strict();
+
+export const documentManifestSchema = z
+  .object({
+    documents: z
+      .array(
+        z
+          .object({
+            filename: nonEmpty.max(500),
+            metadata: updateDocumentMetadataSchema,
+          })
+          .strict(),
+      )
+      .min(1)
+      .max(1_000),
+  })
+  .strict();
+
 export const reviewCandidateSchema = z
   .object({
     reviewStatus: z.enum(['accepted', 'rejected']),
