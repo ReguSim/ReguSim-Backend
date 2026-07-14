@@ -82,17 +82,37 @@ describe('B2G MVP local API', () => {
     await request(app.getHttpServer()).get('/health').expect(200);
     await request(app.getHttpServer()).get('/runtime').expect(401);
 
+    const projectPayload = {
+      name: 'Uji E2E Pelaporan Insiden',
+      description: 'Fixture publik sintetis untuk acceptance software.',
+      policyQuestion: 'Bagaimana kesiapan penerapan pelaporan insiden dalam 24 jam?',
+      classification: 'public',
+      retentionDays: 180,
+    };
     const createdResponse = await authenticated(request(app.getHttpServer()).post('/projects'))
-      .send({
-        name: 'Uji E2E Pelaporan Insiden',
-        description: 'Fixture publik sintetis untuk acceptance software.',
-        policyQuestion: 'Bagaimana kesiapan penerapan pelaporan insiden dalam 24 jam?',
-        classification: 'public',
-        retentionDays: 180,
-      })
+      .set('idempotency-key', 'e2e-project-create')
+      .send(projectPayload)
       .expect(201);
     const created = responseData<ProjectSummary>(createdResponse);
     projectId = created.id;
+
+    const replayedCreate = await authenticated(request(app.getHttpServer()).post('/projects'))
+      .set('idempotency-key', 'e2e-project-create')
+      .send(projectPayload)
+      .expect(201);
+    expect(responseData<ProjectSummary>(replayedCreate).id).toBe(projectId);
+    const listedProjects = await authenticated(
+      request(app.getHttpServer()).get('/projects'),
+    ).expect(200);
+    expect(responseData<ProjectSummary[]>(listedProjects)).toHaveLength(1);
+
+    await authenticated(request(app.getHttpServer()).post('/projects'))
+      .set('idempotency-key', 'e2e-project-create')
+      .send({
+        ...projectPayload,
+        name: 'Payload Berbeda',
+      })
+      .expect(409);
 
     const filename = 'ketentuan-pelaporan-sintetis.md';
     const source = [
