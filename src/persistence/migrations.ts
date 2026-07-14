@@ -288,6 +288,9 @@ export const MIGRATIONS: Migration[] = [
           json_extract(data_json, '$.key')
         )
         WHERE status = 'active';
+
+      UPDATE projects
+        SET data_json = json_set(data_json, '$.schemaVersion', 3);
     `,
   },
 ];
