@@ -18,6 +18,7 @@ import {
 import type { upsertScenarioSchema } from '../domain/schemas';
 import { AuditService } from '../persistence/audit.service';
 import { DatabaseManagerService } from '../persistence/database-manager.service';
+import { EvidenceStateService } from '../persistence/evidence-state.service';
 import { json, readJsonRow, readJsonRows } from '../persistence/json-store';
 import { ProjectsService } from '../projects/projects.service';
 import { type ScenarioValidationContext, validateScenario } from './scenario-validation';
@@ -32,6 +33,7 @@ export class ScenariosService {
     private readonly databases: DatabaseManagerService,
     private readonly projects: ProjectsService,
     private readonly audit: AuditService,
+    private readonly evidenceState: EvidenceStateService,
   ) {}
 
   upsert(projectId: string, scenarioId: string, input: UpsertScenarioInput): Scenario {
@@ -206,16 +208,28 @@ export class ScenariosService {
       });
     }
     const database = this.databases.get(scenario.projectId);
-    const evidence = readJsonRow<EvidenceSnapshotResponse>(
+    const storedEvidence = readJsonRow<EvidenceSnapshotResponse>(
       database,
       'SELECT data_json FROM evidence_snapshots WHERE project_id = ? AND version = ?',
       scenario.projectId,
       scenario.evidenceSnapshotVersion,
     );
-    if (!evidence) {
+    if (!storedEvidence) {
       throw new UnprocessableEntityException({
         code: 'EVIDENCE_SNAPSHOT_NOT_FOUND',
         message: 'Evidence snapshot scenario tidak lagi tersedia.',
+      });
+    }
+    const evidence = this.evidenceState.decorate(scenario.projectId, storedEvidence);
+    if (!evidence.valid) {
+      throw new UnprocessableEntityException({
+        code: 'EVIDENCE_SNAPSHOT_INVALIDATED',
+        message: 'Evidence snapshot scenario sudah diinvalidasi oleh perubahan model input.',
+        details: {
+          evidenceSnapshotVersion: evidence.version,
+          invalidatedAt: evidence.invalidatedAt,
+          invalidationReason: evidence.invalidationReason,
+        },
       });
     }
     const documents = this.selected<DocumentRecord>(
@@ -291,7 +305,7 @@ export class ScenariosService {
         database,
         'SELECT data_json FROM evidence_snapshots WHERE project_id = ? ORDER BY created_at',
         projectId,
-      ),
+      ).map((snapshot) => this.evidenceState.decorate(projectId, snapshot)),
       ruleSet: structuredClone(DEFAULT_RULE_SET),
     };
   }

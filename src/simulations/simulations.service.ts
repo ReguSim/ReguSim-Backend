@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import type { z } from 'zod';
 import type {
@@ -110,7 +110,30 @@ export class SimulationsService {
   }
 
   getResults(simulationId: string): SimulationBatchResponse {
-    return this.toResponse(this.getRecord(simulationId));
+    const batch = this.getRecord(simulationId);
+    if (batch.status === 'queued' || batch.status === 'running') {
+      throw new ConflictException({
+        code: 'SIMULATION_NOT_FINISHED',
+        message:
+          'Hasil belum tersedia. Gunakan endpoint progress sampai batch mencapai status terminal.',
+      });
+    }
+    return this.toResponse(batch);
+  }
+
+  requestCancel(simulationId: string): SimulationBatchResponse {
+    const batch = this.getRecord(simulationId);
+    if (batch.status !== 'queued' && batch.status !== 'running') {
+      return this.toResponse(batch);
+    }
+    this.jobs.requestCancel(batch.jobId);
+    this.audit.append(batch.projectId, {
+      action: 'simulation.cancel_requested',
+      objectType: 'simulation_batch',
+      objectId: batch.id,
+      details: { jobId: batch.jobId },
+    });
+    return this.toResponse(batch);
   }
 
   getTrace(simulationId: string, runIndex = 0): SimulationTraceResponse {

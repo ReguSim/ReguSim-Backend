@@ -42,6 +42,10 @@ export function validateScenario(
   };
 
   validateBounds(scenario, addError);
+  validateNonEmpty('selectedDocumentIds', scenario.selectedDocumentIds, addError);
+  validateNonEmpty('stakeholderIds', scenario.stakeholderIds, addError);
+  validateNonEmpty('obligationIds', scenario.obligationIds, addError);
+  validateNonEmpty('assignmentIds', scenario.assignmentIds, addError);
   validateUniqueIds('selectedDocumentIds', scenario.selectedDocumentIds, addError);
   validateUniqueIds('stakeholderIds', scenario.stakeholderIds, addError);
   validateUniqueIds('obligationIds', scenario.obligationIds, addError);
@@ -178,6 +182,12 @@ export function validateScenario(
 }
 
 type AddIssue = (code: string, message: string, path: string) => void;
+
+function validateNonEmpty(path: string, values: string[], addError: AddIssue): void {
+  if (values.length === 0) {
+    addError('EMPTY_SCENARIO_SELECTION', `${path} wajib memuat sedikitnya satu object.`, path);
+  }
+}
 
 function validateBounds(scenario: Scenario, addError: AddIssue): void {
   if (
@@ -337,6 +347,13 @@ function validateSnapshot(
       'evidenceSnapshotVersion',
     );
     return;
+  }
+  if (!snapshot.valid) {
+    addError(
+      'EVIDENCE_SNAPSHOT_INVALIDATED',
+      `Evidence snapshot ${snapshot.version} sudah diinvalidasi${snapshot.invalidationReason ? `: ${snapshot.invalidationReason}` : '.'}`,
+      'evidenceSnapshotVersion',
+    );
   }
   const snapshotHashes = new Set(snapshot.documentHashes);
   for (const [index, documentId] of scenario.selectedDocumentIds.entries()) {

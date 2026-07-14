@@ -38,6 +38,11 @@ export class SimulationsController {
     return envelope(this.simulations.getResults(simulationId));
   }
 
+  @Post('simulations/:simulationId/cancel')
+  cancel(@Param('simulationId') simulationId: string) {
+    return envelope(this.simulations.requestCancel(simulationId));
+  }
+
   @Get('simulations/:simulationId/traces')
   traces(
     @Param('simulationId') simulationId: string,
