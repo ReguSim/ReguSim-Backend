@@ -1,4 +1,5 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
+import { OllamaModelRegistryService } from '../ai/ollama-model-registry.service';
 import { RuntimeConfigService } from '../config/runtime-config.service';
 import {
   type EmbeddingManifest,
@@ -10,26 +11,61 @@ const EMBEDDING_TIMEOUT_MS = 30_000;
 
 @Injectable()
 export class OllamaEmbeddingProvider implements EmbeddingProvider {
-  constructor(private readonly config: RuntimeConfigService) {}
+  private readonly registry: OllamaModelRegistryService;
+  private validatedManifest: EmbeddingManifest | null = null;
+
+  constructor(
+    private readonly config: RuntimeConfigService,
+    @Optional() registry?: OllamaModelRegistryService,
+  ) {
+    this.registry = registry ?? new OllamaModelRegistryService(config);
+  }
 
   isConfigured(): boolean {
     return this.config.ollamaEmbeddingModel !== null;
   }
 
   manifest(): EmbeddingManifest | null {
-    const model = this.config.ollamaEmbeddingModel;
-    return model ? { provider: 'ollama', model, version: model } : null;
+    return this.validatedManifest ? structuredClone(this.validatedManifest) : null;
   }
 
-  async embed(inputs: string[]): Promise<number[][]> {
+  async resolveManifest(): Promise<EmbeddingManifest | null> {
+    const model = this.config.ollamaEmbeddingModel;
+    if (!model) {
+      this.validatedManifest = null;
+      return null;
+    }
+    const resolution = await this.registry.resolve(model, this.config.ollamaEmbeddingModelDigest);
+    if (resolution.status !== 'ready') {
+      this.validatedManifest = null;
+      throw new EmbeddingProviderError(
+        resolution.code === 'OLLAMA_UNAVAILABLE'
+          ? 'EMBEDDING_RUNTIME_UNAVAILABLE'
+          : resolution.code === 'MODEL_DIGEST_MISMATCH'
+            ? 'EMBEDDING_MANIFEST_MISMATCH'
+            : 'EMBEDDING_MANIFEST_UNVERIFIED',
+        resolution.reason,
+      );
+    }
+    this.validatedManifest = structuredClone(resolution.manifest);
+    return this.manifest();
+  }
+
+  async embed(inputs: string[], expectedManifest?: EmbeddingManifest): Promise<number[][]> {
     if (inputs.length === 0) {
       return [];
     }
-    const manifest = this.manifest();
+    const manifest = await this.resolveManifest();
     if (!manifest) {
       throw new EmbeddingProviderError(
         'EMBEDDING_NOT_CONFIGURED',
         'Model embedding lokal belum dikonfigurasi.',
+      );
+    }
+    if (expectedManifest && !sameManifest(manifest, expectedManifest)) {
+      throw new EmbeddingProviderError(
+        'EMBEDDING_MANIFEST_MISMATCH',
+        'Digest model embedding berubah sejak index dipilih; operasi ditolak agar reproducible.',
       );
     }
     const controller = new AbortController();
@@ -63,6 +99,12 @@ export class OllamaEmbeddingProvider implements EmbeddingProvider {
       clearTimeout(timeout);
     }
   }
+}
+
+function sameManifest(left: EmbeddingManifest, right: EmbeddingManifest): boolean {
+  return (
+    left.provider === right.provider && left.model === right.model && left.version === right.version
+  );
 }
 
 function parseEmbeddings(payload: unknown, expectedCount: number): number[][] {

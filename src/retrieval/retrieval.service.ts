@@ -11,6 +11,7 @@ import { readJsonRows } from '../persistence/json-store';
 import { ProjectsService } from '../projects/projects.service';
 import {
   EMBEDDING_PROVIDER,
+  type EmbeddingManifest,
   type EmbeddingProvider,
   EmbeddingProviderError,
 } from './embedding-provider';
@@ -65,14 +66,34 @@ export class RetrievalService {
 
   async indexProject(projectId: string, passageIds?: string[]): Promise<EmbeddingIndexResponse> {
     this.projects.get(projectId);
-    const manifest = this.embeddingProvider.manifest();
-    if (!this.embeddingProvider.isConfigured() || !manifest) {
+    if (!this.embeddingProvider.isConfigured()) {
       return {
         status: 'degraded',
         indexed: 0,
         skippedUnchanged: 0,
         manifest: null,
         degradations: [degradation('SEMANTIC_NOT_CONFIGURED')],
+      };
+    }
+    let manifest;
+    try {
+      manifest = await this.resolveEmbeddingManifest();
+    } catch (error) {
+      return {
+        status: 'degraded',
+        indexed: 0,
+        skippedUnchanged: 0,
+        manifest: null,
+        degradations: [embeddingFailure(error)],
+      };
+    }
+    if (!manifest) {
+      return {
+        status: 'degraded',
+        indexed: 0,
+        skippedUnchanged: 0,
+        manifest: null,
+        degradations: [degradation('EMBEDDING_MANIFEST_UNVERIFIED')],
       };
     }
     const selectedIds = passageIds ? new Set(passageIds) : null;
@@ -94,7 +115,10 @@ export class RetrievalService {
     const degradations: RetrievalDegradation[] = [];
     for (const batch of chunks(pending, 32)) {
       try {
-        const embeddings = await this.embeddingProvider.embed(batch.map((passage) => passage.text));
+        const embeddings = await this.embeddingProvider.embed(
+          batch.map((passage) => passage.text),
+          manifest,
+        );
         this.vectorIndex.upsert(projectId, batch, manifest, embeddings);
         indexed += batch.length;
       } catch (error) {
@@ -148,7 +172,8 @@ export class RetrievalService {
 
     const degradations: RetrievalDegradation[] = [];
     const lexical = this.lexicalSearch(projectId, query, eligible, degradations);
-    const semantic = await this.semanticSearch(projectId, query, eligible, degradations);
+    const semanticResult = await this.semanticSearch(projectId, query, eligible, degradations);
+    const semantic = semanticResult.matches;
     const fused = fuseRanks(lexical, semantic, query.rrfK).slice(0, query.limit);
     const results = fused.map(({ passageId, score }) =>
       this.toHit(
@@ -172,7 +197,7 @@ export class RetrievalService {
         results.length,
       ),
       degradations: uniqueDegradations(degradations),
-      embeddingManifest: this.embeddingProvider.manifest(),
+      embeddingManifest: semanticResult.manifest,
       relationshipExpansion,
     };
   }
@@ -221,28 +246,41 @@ export class RetrievalService {
     query: RetrievalQuery,
     eligible: Map<string, EligibleEvidence>,
     degradations: RetrievalDegradation[],
-  ): Promise<SemanticMatch[]> {
+  ): Promise<{
+    matches: SemanticMatch[];
+    manifest: EmbeddingManifest | null;
+  }> {
     if (!query.semantic) {
       degradations.push(degradation('SEMANTIC_DISABLED'));
-      return [];
+      return { matches: [], manifest: null };
     }
-    const manifest = this.embeddingProvider.manifest();
-    if (!this.embeddingProvider.isConfigured() || !manifest) {
+    if (!this.embeddingProvider.isConfigured()) {
       degradations.push(degradation('SEMANTIC_NOT_CONFIGURED'));
-      return [];
+      return { matches: [], manifest: null };
+    }
+    let manifest;
+    try {
+      manifest = await this.resolveEmbeddingManifest();
+    } catch (error) {
+      degradations.push(embeddingFailure(error));
+      return { matches: [], manifest: null };
+    }
+    if (!manifest) {
+      degradations.push(degradation('EMBEDDING_MANIFEST_UNVERIFIED'));
+      return { matches: [], manifest: null };
     }
     const records = this.vectorIndex
       .records(projectId, manifest)
       .filter((record) => eligible.has(record.passageId));
     if (records.length === 0) {
       degradations.push(degradation('SEMANTIC_INDEX_EMPTY'));
-      return [];
+      return { matches: [], manifest };
     }
     try {
-      const [queryVector] = await this.embeddingProvider.embed([query.text]);
+      const [queryVector] = await this.embeddingProvider.embed([query.text], manifest);
       if (!queryVector) {
         degradations.push(degradation('SEMANTIC_UNAVAILABLE'));
-        return [];
+        return { matches: [], manifest };
       }
       const passages = new Map(
         [...eligible.values()].map((entry) => [entry.passage.id, entry.passage]),
@@ -260,11 +298,20 @@ export class RetrievalService {
       if (ranking.staleEmbeddingCount > 0) {
         degradations.push(degradation('STALE_EMBEDDING_SKIPPED'));
       }
-      return ranking.matches.map((match, index) => ({ ...match, rank: index + 1 }));
+      return {
+        matches: ranking.matches.map((match, index) => ({ ...match, rank: index + 1 })),
+        manifest,
+      };
     } catch (error) {
       degradations.push(embeddingFailure(error));
-      return [];
+      return { matches: [], manifest: null };
     }
+  }
+
+  private async resolveEmbeddingManifest() {
+    return this.embeddingProvider.resolveManifest
+      ? this.embeddingProvider.resolveManifest()
+      : Promise.resolve(this.embeddingProvider.manifest());
   }
 
   private loadEligibleEvidence(
@@ -495,6 +542,10 @@ function degradation(code: RetrievalDegradation['code']): RetrievalDegradation {
     SEMANTIC_NOT_CONFIGURED: 'Model embedding lokal belum dikonfigurasi.',
     SEMANTIC_INDEX_EMPTY: 'Embedding passage untuk model aktif belum tersedia.',
     SEMANTIC_UNAVAILABLE: 'Pencarian semantic lokal tidak tersedia.',
+    EMBEDDING_MANIFEST_UNVERIFIED:
+      'Digest model embedding tidak dapat diverifikasi dari registry lokal.',
+    EMBEDDING_MANIFEST_MISMATCH:
+      'Digest model embedding berubah atau tidak cocok dengan checkpoint yang dipilih.',
     EMBEDDING_DIMENSION_MISMATCH: 'Dimensi embedding query tidak sama dengan index passage.',
     STALE_EMBEDDING_SKIPPED: 'Embedding passage lama dilewati karena teks sumber berubah.',
   };
@@ -504,6 +555,12 @@ function degradation(code: RetrievalDegradation['code']): RetrievalDegradation {
 function embeddingFailure(error: unknown): RetrievalDegradation {
   if (error instanceof EmbeddingProviderError && error.code === 'EMBEDDING_NOT_CONFIGURED') {
     return degradation('SEMANTIC_NOT_CONFIGURED');
+  }
+  if (error instanceof EmbeddingProviderError && error.code === 'EMBEDDING_MANIFEST_UNVERIFIED') {
+    return degradation('EMBEDDING_MANIFEST_UNVERIFIED');
+  }
+  if (error instanceof EmbeddingProviderError && error.code === 'EMBEDDING_MANIFEST_MISMATCH') {
+    return degradation('EMBEDDING_MANIFEST_MISMATCH');
   }
   return degradation('SEMANTIC_UNAVAILABLE');
 }

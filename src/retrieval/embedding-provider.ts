@@ -6,12 +6,18 @@ export interface EmbeddingManifest {
 
 export interface EmbeddingProvider {
   isConfigured(): boolean;
+  /** Last exact manifest validated against the local registry, never a model tag placeholder. */
   manifest(): EmbeddingManifest | null;
-  embed(inputs: string[]): Promise<number[][]>;
+  resolveManifest?(): Promise<EmbeddingManifest | null>;
+  embed(inputs: string[], expectedManifest?: EmbeddingManifest): Promise<number[][]>;
 }
 
 export type EmbeddingErrorCode =
-  'EMBEDDING_NOT_CONFIGURED' | 'EMBEDDING_RUNTIME_UNAVAILABLE' | 'EMBEDDING_RESPONSE_INVALID';
+  | 'EMBEDDING_NOT_CONFIGURED'
+  | 'EMBEDDING_RUNTIME_UNAVAILABLE'
+  | 'EMBEDDING_MANIFEST_UNVERIFIED'
+  | 'EMBEDDING_MANIFEST_MISMATCH'
+  | 'EMBEDDING_RESPONSE_INVALID';
 
 export class EmbeddingProviderError extends Error {
   constructor(
