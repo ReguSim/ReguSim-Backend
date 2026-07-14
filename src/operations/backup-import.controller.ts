@@ -1,7 +1,7 @@
 import { BadRequestException, Controller, Headers, Post, Req } from '@nestjs/common';
 import type { FastifyRequest } from 'fastify';
 import { envelope } from '../contracts/api-contract';
-import { ProjectBackupService } from './project-backup.service';
+import { MAX_PORTABLE_BACKUP_BYTES, ProjectBackupService } from './project-backup.service';
 
 @Controller('backups')
 export class BackupImportController {
@@ -19,7 +19,14 @@ export class BackupImportController {
       });
     }
     let content: Buffer | null = null;
-    for await (const part of request.parts()) {
+    for await (const part of request.parts({
+      limits: {
+        fileSize: MAX_PORTABLE_BACKUP_BYTES,
+        files: 1,
+        fields: 0,
+        parts: 1,
+      },
+    })) {
       if (part.type !== 'file' || part.fieldname !== 'backup') {
         throw new BadRequestException({
           code: 'UNEXPECTED_BACKUP_PART',

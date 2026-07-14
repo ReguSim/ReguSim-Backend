@@ -37,7 +37,7 @@ import { ProjectsService } from '../projects/projects.service';
 const BACKUP_FORMAT = 'regusim-project-backup';
 const BACKUP_FORMAT_VERSION = 1;
 const MAX_MANIFEST_BYTES = 5 * 1024 * 1024;
-const MAX_PORTABLE_BACKUP_BYTES = 250 * 1024 * 1024;
+export const MAX_PORTABLE_BACKUP_BYTES = 250 * 1024 * 1024;
 const STORED_DOCUMENT_PATTERN = /^[a-f0-9]{64}\.(pdf|txt|md)$/;
 const PACKAGE_MAGIC = Buffer.from('REGUSIM_BACKUP_V1\n', 'ascii');
 const PACKAGE_METADATA_FILENAME = 'package.json';

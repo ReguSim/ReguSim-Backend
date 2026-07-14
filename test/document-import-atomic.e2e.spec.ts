@@ -1,7 +1,7 @@
 import multipart from '@fastify/multipart';
 import { Test, type TestingModule } from '@nestjs/testing';
 import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fastify';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import request, { type Response, type Test as RequestTest } from 'supertest';
@@ -9,6 +9,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AppModule } from '../src/app.module';
 import { ApiExceptionFilter } from '../src/common/api-exception.filter';
 import type { ProjectSummary, WorkspaceResponse } from '../src/contracts/api-contract';
+import { ProjectBackupService } from '../src/operations/project-backup.service';
+import { ProjectsService } from '../src/projects/projects.service';
 
 const TOKEN = 'atomic-import-test-token-at-least-32-characters';
 
@@ -30,7 +32,7 @@ describe('atomic document multipart intake', () => {
     moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
     app = moduleRef.createNestApplication<NestFastifyApplication>(new FastifyAdapter());
     await app.register(multipart, {
-      limits: { fileSize: 1024 * 1024, files: 5, fields: 5, parts: 10 },
+      limits: { fileSize: 64, files: 5, fields: 5, parts: 10 },
     });
     app.useGlobalFilters(new ApiExceptionFilter());
     await app.init();
@@ -69,6 +71,30 @@ describe('atomic document multipart intake', () => {
     const workspace = responseData<WorkspaceResponse>(workspaceResponse);
     expect(workspace.documents).toEqual([]);
     expect(workspace.jobs).toEqual([]);
+  });
+
+  it('overrides the document-sized transport limit for portable backup import', async () => {
+    const projects = moduleRef.get(ProjectsService);
+    const backups = moduleRef.get(ProjectBackupService);
+    const project = projects.create({
+      name: 'Portable limit fixture',
+      description: 'Package harus melebihi multipart default pada test.',
+      policyQuestion: 'Apakah package dapat dipulihkan?',
+      classification: 'public',
+      retentionDays: 30,
+    });
+    const backup = backups.backup(project.id);
+    const portable = readFileSync(backups.download(project.id, backup.id).path);
+    expect(portable.length).toBeGreaterThan(64);
+    projects.delete(project.id, project.id);
+
+    const importedResponse = await authenticated(
+      request(app.getHttpServer()).post('/backups/import'),
+    )
+      .set('x-content-sha256', backup.sha256)
+      .attach('backup', portable, backup.filename)
+      .expect(201);
+    expect(responseData<ProjectSummary>(importedResponse).id).toBe(project.id);
   });
 });
 
