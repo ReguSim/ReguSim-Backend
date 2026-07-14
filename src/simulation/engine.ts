@@ -12,7 +12,14 @@ import type {
   StakeholderObligation,
   TransitionTrace,
 } from '../domain/model';
-import { calculateFactors, sampleInputs, type SampledInputs } from './factors';
+import {
+  calculateFactors,
+  combineSampledInputs,
+  recalculateDerived,
+  sampleScenarioParameters,
+  sampleStakeholderAttributes,
+  type SampledInputs,
+} from './factors';
 import { StablePriorityQueue } from './priority-queue';
 import { SeededRandom } from './seeded-random';
 import { decideTransition } from './state-machine';
@@ -39,21 +46,35 @@ export function runDiscreteEventSimulation(
   validateSnapshot(snapshot);
   const maxEvents = Math.min(MAX_EVENTS, options.maxEvents ?? MAX_EVENTS);
   const random = new SeededRandom(options.seed);
-  const queue = new StablePriorityQueue<ScenarioEvent>((left, right) => left.atDay - right.atDay);
+  const queue = new StablePriorityQueue<ScenarioEvent>((left, right) => {
+    const dayDifference = left.atDay - right.atDay;
+    return dayDifference === 0 ? eventPriority(left.type) - eventPriority(right.type) : dayDifference;
+  });
   const events = withBaselineEvents(snapshot);
   for (const event of events) {
     queue.enqueue(structuredClone(event));
   }
 
-  const assignmentById = new Map(snapshot.assignments.map((assignment) => [assignment.id, assignment]));
-  const stakeholderById = new Map(snapshot.stakeholders.map((stakeholder) => [stakeholder.id, stakeholder]));
   const stateByAssignment = new Map(
     snapshot.assignments.map((assignment) => [assignment.id, assignment.initialState]),
   );
+  const scenarioSample = sampleScenarioParameters(snapshot.scenario, random);
+  const stakeholderSamples = new Map(
+    snapshot.stakeholders.map((stakeholder) => [
+      stakeholder.id,
+      sampleStakeholderAttributes(stakeholder, random),
+    ]),
+  );
   const sampledInputs = new Map<Id, SampledInputs>();
   for (const assignment of snapshot.assignments) {
-    const stakeholder = stakeholderById.get(assignment.stakeholderId)!;
-    sampledInputs.set(assignment.id, sampleInputs(stakeholder, snapshot.scenario, random));
+    sampledInputs.set(
+      assignment.id,
+      combineSampledInputs(
+        stakeholderSamples.get(assignment.stakeholderId)!,
+        scenarioSample,
+        snapshot.ruleSet.version,
+      ),
+    );
   }
 
   const transitions: TransitionTrace[] = [];
@@ -66,6 +87,8 @@ export function runDiscreteEventSimulation(
   const seenEvents = new Set<string>();
   let processed = 0;
   let transitionCounter = 0;
+  let driverObservationCount = 0;
+  const effectiveAssignments = new Set<Id>();
 
   while (queue.size > 0 && processed < maxEvents) {
     const event = queue.dequeue()!;
@@ -80,6 +103,11 @@ export function runDiscreteEventSimulation(
     processed += 1;
     const severity = sampleDistribution(event.severity, random);
     const affected = findAffectedAssignments(snapshot, event);
+    if (event.type === 'effective_date_reached') {
+      for (const assignment of affected) {
+        effectiveAssignments.add(assignment.id);
+      }
+    }
     const generatedEventIds: string[] = [];
 
     for (const assignment of affected) {
@@ -92,7 +120,11 @@ export function runDiscreteEventSimulation(
         snapshot.scenario.horizonDays,
         snapshot.ruleSet,
       );
-      const adjustedFactors = applyEventEffect(factors, event.type, severity);
+      const adjustedFactors = applyEventEffect(factors, event.type, severity, snapshot);
+      const prerequisitesMet = assignment.mandatoryPrerequisiteAssignmentIds.every((prerequisiteId) => {
+        const state = stateByAssignment.get(prerequisiteId);
+        return state === 'compliant' || state === 'exempt';
+      });
       const decision = decideTransition(
         before,
         assignment,
@@ -100,6 +132,7 @@ export function runDiscreteEventSimulation(
         adjustedFactors,
         snapshot.ruleSet,
         random,
+        { prerequisitesMet, effectiveDateReached: effectiveAssignments.has(assignment.id) },
       );
       if (!decision) {
         continue;
@@ -109,6 +142,7 @@ export function runDiscreteEventSimulation(
         timeToCompliant[assignment.id] = event.atDay;
       }
       recordDrivers(driverTotals, adjustedFactors);
+      driverObservationCount += 1;
       recordBottleneck(bottlenecks, adjustedFactors, decision.nextState);
       transitions.push({
         id: `transition-${options.runIndex}-${transitionCounter++}`,
@@ -126,14 +160,23 @@ export function runDiscreteEventSimulation(
         sampledValue: decision.sampledValue,
         seed: options.seed,
         reasonCode: decision.reasonCode,
-        evidenceIds: assignment.provenance.evidenceIds,
-        assumptionIds: inputs.assumptionIds,
+        evidenceIds: [...new Set([...assignment.provenance.evidenceIds, ...event.provenance.evidenceIds])],
+        assumptionIds: [
+          ...inputs.assumptionIds,
+          ...(event.provenance.kind === 'evidence' ? [] : [`event:${event.id}`]),
+        ],
       });
     }
 
     const propagationLimited = event.hop >= MAX_PROPAGATION_HOPS || processed >= maxEvents;
     if (!propagationLimited && PROPAGATING_TYPES.has(event.type)) {
-      for (const generated of propagateEvent(event, severity, snapshot.relationships, random)) {
+      for (const generated of propagateEvent(
+        event,
+        severity,
+        snapshot.relationships,
+        snapshot,
+        random,
+      )) {
         if (!seenEvents.has(eventKey(generated))) {
           queue.enqueue(generated);
           generatedEventIds.push(generated.id);
@@ -151,6 +194,7 @@ export function runDiscreteEventSimulation(
   }
 
   const finalStates = Object.fromEntries(stateByAssignment) as Record<Id, ObligationState>;
+  const truncated = processed >= maxEvents && queue.size > 0;
   const manifestHash = hashStable({
     snapshot,
     runIndex: options.runIndex,
@@ -168,6 +212,10 @@ export function runDiscreteEventSimulation(
     timeToCompliant,
     bottlenecks,
     driverTotals,
+    driverObservationCount,
+    processedEventCount: processed,
+    complete: !truncated,
+    truncatedReason: truncated ? 'MAX_EVENT_COUNT_REACHED' : null,
     manifestHash,
   };
 }
@@ -194,34 +242,43 @@ function validateSnapshot(snapshot: SimulationSnapshot): void {
 
 function withBaselineEvents(snapshot: SimulationSnapshot): ScenarioEvent[] {
   const events = [...snapshot.scenario.events];
-  const types = new Set(events.map((event) => event.type));
   const provenance = {
     kind: 'template' as const,
     evidenceIds: [],
     note: 'Baseline event generated by simulation engine.',
   };
-  if (!types.has('regulation_published')) {
-    events.push(baselineEvent('baseline-publication', 0, 'regulation_published', provenance));
-  }
-  if (!types.has('deadline_approaching')) {
-    events.push(
-      baselineEvent(
-        'baseline-deadline',
-        Math.max(1, Math.floor(snapshot.scenario.horizonDays * 0.75)),
-        'deadline_approaching',
-        provenance,
-      ),
-    );
-  }
-  if (!types.has('effective_date_reached')) {
-    events.push(
-      baselineEvent(
-        'baseline-effective-date',
-        snapshot.scenario.horizonDays,
-        'effective_date_reached',
-        provenance,
-      ),
-    );
+  const required: Array<[ScenarioEvent['type'], number, string]> = [
+    ['regulation_published', 0, 'publication'],
+    [
+      'deadline_approaching',
+      Math.max(1, Math.floor(snapshot.scenario.horizonDays * 0.75)),
+      'deadline',
+    ],
+    ['effective_date_reached', snapshot.scenario.horizonDays, 'effective-date'],
+  ];
+  for (const [type, day, label] of required) {
+    for (const assignment of snapshot.assignments) {
+      const covered = events.some(
+        (event) =>
+          event.type === type &&
+          (event.targetStakeholderIds.length === 0 ||
+            event.targetStakeholderIds.includes(assignment.stakeholderId)) &&
+          (event.targetObligationIds.length === 0 ||
+            event.targetObligationIds.includes(assignment.obligationId)),
+      );
+      if (!covered) {
+        events.push(
+          baselineEvent(
+            `baseline-${label}-${assignment.id}`,
+            day,
+            type,
+            provenance,
+            assignment.stakeholderId,
+            assignment.obligationId,
+          ),
+        );
+      }
+    }
   }
   return events;
 }
@@ -231,14 +288,16 @@ function baselineEvent(
   atDay: number,
   type: ScenarioEvent['type'],
   provenance: ScenarioEvent['provenance'],
+  stakeholderId?: string,
+  obligationId?: string,
 ): ScenarioEvent {
   return {
     id,
     atDay,
     type,
     sourceStakeholderId: null,
-    targetStakeholderIds: [],
-    targetObligationIds: [],
+    targetStakeholderIds: stakeholderId ? [stakeholderId] : [],
+    targetObligationIds: obligationId ? [obligationId] : [],
     severity: { type: 'fixed', value: 0.5 },
     payload: {},
     provenance,
@@ -264,37 +323,22 @@ function applyEventEffect(
   factors: FactorSnapshot,
   eventType: ScenarioEvent['type'],
   severity: number,
+  snapshot: SimulationSnapshot,
 ): FactorSnapshot {
   const next = { ...factors };
-  if (eventType === 'vendor_delayed' || eventType === 'system_failure') {
-    next.dependencyGap = Math.min(1, next.dependencyGap + severity * 0.35);
-    next.operationalDisruption = Math.min(1, next.operationalDisruption + severity * 0.35);
+  const effects = snapshot.ruleSet.eventEffects[eventType] ?? {};
+  for (const [factor, multiplier] of Object.entries(effects)) {
+    const key = factor as keyof FactorSnapshot;
+    next[key] = Math.min(1, Math.max(0, next[key] + severity * multiplier));
   }
-  if (eventType === 'guidance_issued') {
-    next.regulatoryClarity = Math.min(1, next.regulatoryClarity + severity * 0.35);
-  }
-  if (eventType === 'enforcement_notice' || eventType === 'sanction_applied') {
-    next.enforcementIntensity = Math.min(1, next.enforcementIntensity + severity * 0.3);
-    next.sanctionSeverity = Math.min(1, next.sanctionSeverity + severity * 0.3);
-  }
-  next.compliancePressure = Math.min(
-    1,
-    factors.compliancePressure + (next.enforcementIntensity - factors.enforcementIntensity) * 0.2,
-  );
-  next.implementationFriction = Math.min(
-    1,
-    factors.implementationFriction +
-      (next.dependencyGap - factors.dependencyGap) * 0.18 +
-      (next.operationalDisruption - factors.operationalDisruption) * 0.12,
-  );
-  next.netFeasibility = next.compliancePressure - next.implementationFriction;
-  return next;
+  return recalculateDerived(next, snapshot.ruleSet);
 }
 
 function propagateEvent(
   event: ScenarioEvent,
   severity: number,
   relationships: Relationship[],
+  snapshot: SimulationSnapshot,
   random: SeededRandom,
 ): ScenarioEvent[] {
   if (!event.sourceStakeholderId) {
@@ -302,17 +346,20 @@ function propagateEvent(
   }
   const result: ScenarioEvent[] = [];
   for (const relationship of relationships) {
-    let target: string | null = null;
-    if (relationship.sourceStakeholderId === event.sourceStakeholderId) {
-      target = relationship.targetStakeholderId;
-    } else if (relationship.bidirectional && relationship.targetStakeholderId === event.sourceStakeholderId) {
-      target = relationship.sourceStakeholderId;
-    }
+    const direction =
+      snapshot.ruleSet.propagationDirections[relationship.type] ??
+      (relationship.bidirectional ? 'both' : 'forward');
+    const target = propagationTarget(event.sourceStakeholderId, relationship, direction);
     if (!target) {
       continue;
     }
+    const channelMultiplier =
+      snapshot.ruleSet.propagationChannels[event.type]?.[relationship.type] ?? 0;
+    if (channelMultiplier <= 0) {
+      continue;
+    }
     const strength = sampleDistribution(relationship.strength, random);
-    const downstreamSeverity = Math.min(1, severity * strength * 0.75);
+    const downstreamSeverity = Math.min(1, severity * strength * channelMultiplier);
     if (downstreamSeverity < 0.05) {
       continue;
     }
@@ -323,6 +370,10 @@ function propagateEvent(
       sourceStakeholderId: target,
       targetStakeholderIds: [target],
       severity: { type: 'fixed', value: downstreamSeverity },
+      payload: {
+        ...event.payload,
+        rootEventId: String(event.payload.rootEventId ?? event.id),
+      },
       parentEventId: event.id,
       hop: event.hop + 1,
     });
@@ -330,8 +381,29 @@ function propagateEvent(
   return result;
 }
 
+function propagationTarget(
+  sourceStakeholderId: string,
+  relationship: Relationship,
+  direction: 'forward' | 'reverse' | 'both',
+): string | null {
+  if (
+    (direction === 'forward' || direction === 'both') &&
+    relationship.sourceStakeholderId === sourceStakeholderId
+  ) {
+    return relationship.targetStakeholderId;
+  }
+  if (
+    (direction === 'reverse' || direction === 'both') &&
+    relationship.targetStakeholderId === sourceStakeholderId
+  ) {
+    return relationship.sourceStakeholderId;
+  }
+  return null;
+}
+
 function eventKey(event: ScenarioEvent): string {
   return [
+    String(event.payload.rootEventId ?? event.id),
     event.type,
     event.atDay,
     event.sourceStakeholderId ?? '*',
@@ -339,6 +411,16 @@ function eventKey(event: ScenarioEvent): string {
     [...event.targetObligationIds].sort().join(','),
     event.hop,
   ].join('|');
+}
+
+function eventPriority(type: ScenarioEvent['type']): number {
+  if (type === 'effective_date_reached') {
+    return 0;
+  }
+  if (type === 'enforcement_notice' || type === 'sanction_applied') {
+    return 2;
+  }
+  return 1;
 }
 
 function recordDrivers(target: Record<string, number>, factors: FactorSnapshot): void {

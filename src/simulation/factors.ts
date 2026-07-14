@@ -1,20 +1,6 @@
 import { clamp01, sampleDistribution } from '../domain/distribution';
-import type {
-  FactorSnapshot,
-  RuleSet,
-  Scenario,
-  Stakeholder,
-  StakeholderAttribute,
-} from '../domain/model';
+import type { FactorSnapshot, RuleSet, Scenario, Stakeholder, StakeholderAttribute } from '../domain/model';
 import type { SeededRandom } from './seeded-random';
-
-const READINESS_WEIGHTS: Record<string, number> = {
-  technology_capacity: 0.3,
-  people_capacity: 0.25,
-  process_maturity: 0.2,
-  budget_capacity: 0.15,
-  data_readiness: 0.1,
-};
 
 export interface SampledInputs {
   attributes: Record<string, number>;
@@ -22,27 +8,59 @@ export interface SampledInputs {
   assumptionIds: string[];
 }
 
-export function sampleInputs(
-  stakeholder: Stakeholder,
+export interface SampledScenarioParameters {
+  parameters: Record<string, number>;
+  assumptionIds: string[];
+}
+
+export interface SampledStakeholderAttributes {
+  attributes: Record<string, number>;
+  assumptionIds: string[];
+}
+
+export function sampleScenarioParameters(
   scenario: Scenario,
   random: SeededRandom,
-): SampledInputs {
-  const attributes: Record<string, number> = {};
+): SampledScenarioParameters {
   const parameters: Record<string, number> = {};
   const assumptionIds: string[] = [];
-
-  for (const attribute of stakeholder.attributes) {
-    attributes[attribute.key] = sampleDistribution(attribute.distribution, random);
-    recordAssumption(assumptionIds, `stakeholder:${stakeholder.id}:${attribute.key}`, attribute);
-  }
   for (const parameter of scenario.parameters) {
     parameters[parameter.key] = sampleDistribution(parameter.distribution, random);
     if (parameter.provenance.kind !== 'evidence') {
       assumptionIds.push(`scenario:${scenario.id}:${parameter.key}`);
     }
   }
+  return { parameters, assumptionIds };
+}
 
-  return { attributes, parameters, assumptionIds };
+export function sampleStakeholderAttributes(
+  stakeholder: Stakeholder,
+  random: SeededRandom,
+): SampledStakeholderAttributes {
+  const attributes: Record<string, number> = {};
+  const assumptionIds: string[] = [];
+
+  for (const attribute of stakeholder.attributes) {
+    attributes[attribute.key] = sampleDistribution(attribute.distribution, random);
+    recordAssumption(assumptionIds, `stakeholder:${stakeholder.id}:${attribute.key}`, attribute);
+  }
+  return { attributes, assumptionIds };
+}
+
+export function combineSampledInputs(
+  stakeholder: SampledStakeholderAttributes,
+  scenario: SampledScenarioParameters,
+  ruleSetVersion: string,
+): SampledInputs {
+  return {
+    attributes: stakeholder.attributes,
+    parameters: scenario.parameters,
+    assumptionIds: [
+      ...stakeholder.assumptionIds,
+      ...scenario.assumptionIds,
+      `rule-set:${ruleSetVersion}:template-defaults`,
+    ],
+  };
 }
 
 export function calculateFactors(
@@ -52,56 +70,43 @@ export function calculateFactors(
   horizonDays: number,
   ruleSet: RuleSet,
 ): FactorSnapshot {
-  const attribute = (key: string, fallback = 0.5): number => sampled.attributes[key] ?? fallback;
-  const parameter = (key: string, fallback = 0.5): number => sampled.parameters[key] ?? fallback;
+  const defaultValue = (key: string, fallback = 0.5): number =>
+    ruleSet.defaultFactors[key] ?? fallback;
+  const attribute = (key: string): number => sampled.attributes[key] ?? defaultValue(key);
+  const parameter = (key: string): number => sampled.parameters[key] ?? defaultValue(key);
 
   const readiness = clamp01(
-    Object.entries(READINESS_WEIGHTS).reduce(
+    Object.entries(ruleSet.readinessWeights).reduce(
       (total, [key, weight]) => total + attribute(key) * weight,
       0,
     ),
   );
-  const legalExposure = attribute('legal_exposure', 0.6);
-  const enforcementIntensity = parameter('enforcement_intensity', 0.5);
-  const sanctionSeverity = parameter('sanction_severity', attribute('sanction_exposure', 0.5));
-  const incentiveAlignment = attribute(
-    'incentive_alignment',
-    parameter('support_incentive_level', 0.5),
-  );
-  const peerPressure = parameter('peer_pressure', 0.35);
+  const legalExposure = attribute('legal_exposure');
+  const enforcementIntensity = parameter('enforcement_intensity');
+  const sanctionSeverity =
+    sampled.parameters.sanction_severity ??
+    sampled.attributes.sanction_exposure ??
+    defaultValue('sanction_severity');
+  const incentiveAlignment =
+    sampled.attributes.incentive_alignment ??
+    sampled.parameters.support_incentive_level ??
+    defaultValue('incentive_alignment');
+  const peerPressure = parameter('peer_pressure');
   const regulatoryClarity = clamp01(
-    parameter('guidance_clarity', 0.5) + eventSeverity * parameter('clarity_event_multiplier', 0.15),
+    parameter('guidance_clarity') + eventSeverity * parameter('clarity_event_multiplier'),
   );
-  const complianceCost = attribute('compliance_cost', 0.5);
-  const dependencyGap = attribute('dependency_gap', 0.4);
-  const uncertainty = attribute('uncertainty', 0.5);
+  const complianceCost = attribute('compliance_cost');
+  const dependencyGap = attribute('dependency_gap');
+  const uncertainty = attribute('uncertainty');
   const timelinePressure = clamp01(
-    parameter('timeline_pressure', 0.35) + (eventDay / Math.max(1, horizonDays)) * 0.45,
+    parameter('timeline_pressure') + (eventDay / Math.max(1, horizonDays)) * 0.45,
   );
   const operationalDisruption = clamp01(
-    attribute('operational_disruption', 0.35) + eventSeverity * 0.2,
+    attribute('operational_disruption') + eventSeverity * 0.2,
   );
 
-  const pressure = ruleSet.weights.pressure;
-  const friction = ruleSet.weights.friction;
-  const compliancePressure = clamp01(
-    legalExposure * (pressure.legalExposure ?? 0) +
-      enforcementIntensity * (pressure.enforcementIntensity ?? 0) +
-      sanctionSeverity * (pressure.sanctionSeverity ?? 0) +
-      incentiveAlignment * (pressure.incentiveAlignment ?? 0) +
-      peerPressure * (pressure.peerPressure ?? 0) +
-      regulatoryClarity * (pressure.regulatoryClarity ?? 0),
-  );
-  const implementationFriction = clamp01(
-    complianceCost * (friction.complianceCost ?? 0) +
-      (1 - readiness) * (friction.readinessGap ?? 0) +
-      dependencyGap * (friction.dependencyGap ?? 0) +
-      uncertainty * (friction.uncertainty ?? 0) +
-      timelinePressure * (friction.timelinePressure ?? 0) +
-      operationalDisruption * (friction.operationalDisruption ?? 0),
-  );
-
-  return {
+  return recalculateDerived(
+    {
     legalExposure,
     enforcementIntensity,
     sanctionSeverity,
@@ -114,6 +119,38 @@ export function calculateFactors(
     uncertainty,
     timelinePressure,
     operationalDisruption,
+      compliancePressure: 0,
+      implementationFriction: 0,
+      netFeasibility: 0,
+    },
+    ruleSet,
+  );
+}
+
+export function recalculateDerived(
+  factors: FactorSnapshot,
+  ruleSet: RuleSet,
+): FactorSnapshot {
+  const pressure = ruleSet.weights.pressure;
+  const friction = ruleSet.weights.friction;
+  const compliancePressure = clamp01(
+    factors.legalExposure * (pressure.legalExposure ?? 0) +
+      factors.enforcementIntensity * (pressure.enforcementIntensity ?? 0) +
+      factors.sanctionSeverity * (pressure.sanctionSeverity ?? 0) +
+      factors.incentiveAlignment * (pressure.incentiveAlignment ?? 0) +
+      factors.peerPressure * (pressure.peerPressure ?? 0) +
+      factors.regulatoryClarity * (pressure.regulatoryClarity ?? 0),
+  );
+  const implementationFriction = clamp01(
+    factors.complianceCost * (friction.complianceCost ?? 0) +
+      (1 - factors.readiness) * (friction.readinessGap ?? 0) +
+      factors.dependencyGap * (friction.dependencyGap ?? 0) +
+      factors.uncertainty * (friction.uncertainty ?? 0) +
+      factors.timelinePressure * (friction.timelinePressure ?? 0) +
+      factors.operationalDisruption * (friction.operationalDisruption ?? 0),
+  );
+  return {
+    ...factors,
     compliancePressure,
     implementationFriction,
     netFeasibility: compliancePressure - implementationFriction,

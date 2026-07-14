@@ -211,7 +211,8 @@ export interface StakeholderObligation {
   stakeholderId: Id;
   obligationId: Id;
   initialState: ObligationState;
-  mandatoryPrerequisiteIds: Id[];
+  /** IDs of other stakeholder_obligation assignments that must be compliant/exempt first. */
+  mandatoryPrerequisiteAssignmentIds: Id[];
   exemptionConfirmed: boolean;
   provenance: Provenance;
 }
@@ -287,12 +288,18 @@ export interface RuleSet {
     pressure: Record<string, number>;
     friction: Record<string, number>;
   };
+  readinessWeights: Record<string, number>;
+  defaultFactors: Record<string, number>;
+  eventEffects: Record<string, Record<string, number>>;
+  propagationChannels: Record<string, Record<string, number>>;
+  propagationDirections: Partial<Record<RelationshipType, 'forward' | 'reverse' | 'both'>>;
   thresholds: {
     highFeasibility: number;
     lowFeasibility: number;
     readinessForCompliance: number;
   };
   author: string;
+  provenance: Provenance;
   createdAt: string;
 }
 
@@ -370,6 +377,10 @@ export interface SimulationRunResult {
   timeToCompliant: Record<Id, number | null>;
   bottlenecks: Record<string, number>;
   driverTotals: Record<string, number>;
+  driverObservationCount: number;
+  processedEventCount: number;
+  complete: boolean;
+  truncatedReason: string | null;
   manifestHash: string;
 }
 
@@ -395,6 +406,10 @@ export interface SimulationAggregate {
   assignments: AssignmentAggregate[];
   bottlenecks: Array<{ key: string; frequency: number }>;
   topDrivers: Array<{ key: string; meanContribution: number }>;
+  incompleteRunCount: number;
+  outlierRunIndices: number[];
+  converged: boolean | null;
+  cancelled: boolean;
   generatedAt: string;
   disclaimer: string;
 }
@@ -437,11 +452,70 @@ export const DEFAULT_RULE_SET: RuleSet = {
       operationalDisruption: 0.12,
     },
   },
+  readinessWeights: {
+    technology_capacity: 0.3,
+    people_capacity: 0.25,
+    process_maturity: 0.2,
+    budget_capacity: 0.15,
+    data_readiness: 0.1,
+  },
+  defaultFactors: {
+    legal_exposure: 0.6,
+    enforcement_intensity: 0.5,
+    sanction_severity: 0.5,
+    sanction_exposure: 0.5,
+    incentive_alignment: 0.5,
+    support_incentive_level: 0.5,
+    peer_pressure: 0.35,
+    guidance_clarity: 0.5,
+    clarity_event_multiplier: 0.15,
+    compliance_cost: 0.5,
+    dependency_gap: 0.4,
+    uncertainty: 0.5,
+    timeline_pressure: 0.35,
+    operational_disruption: 0.35,
+  },
+  eventEffects: {
+    vendor_delayed: { dependencyGap: 0.35, operationalDisruption: 0.35 },
+    system_failure: { dependencyGap: 0.35, operationalDisruption: 0.35 },
+    external_shock: { operationalDisruption: 0.4, uncertainty: 0.2 },
+    guidance_issued: { regulatoryClarity: 0.35 },
+    enforcement_notice: { enforcementIntensity: 0.3, sanctionSeverity: 0.2 },
+    sanction_applied: { enforcementIntensity: 0.3, sanctionSeverity: 0.3 },
+    budget_approved: { readiness: 0.15 },
+    vendor_ready: { dependencyGap: -0.25 },
+  },
+  propagationChannels: {
+    vendor_delayed: { depends_on: 0.9, supplies: 0.8, receives_service_from: 0.8 },
+    system_failure: {
+      depends_on: 0.9,
+      supplies: 0.8,
+      shares_infrastructure_with: 0.75,
+      receives_service_from: 0.8,
+    },
+    external_shock: { affects: 0.7, depends_on: 0.5, shares_infrastructure_with: 0.5 },
+    peer_adoption_signal: { represents: 0.45, affects: 0.4, competes_with: 0.55 },
+  },
+  propagationDirections: {
+    depends_on: 'reverse',
+    receives_service_from: 'reverse',
+    supplies: 'forward',
+    affects: 'forward',
+    represents: 'forward',
+    competes_with: 'both',
+    shares_infrastructure_with: 'both',
+  },
   thresholds: {
     highFeasibility: 0.2,
     lowFeasibility: -0.18,
     readinessForCompliance: 0.67,
   },
   author: 'ReguSim template — requires domain approval',
+  provenance: {
+    kind: 'template',
+    evidenceIds: [],
+    note: 'Baseline engineering values; domain approval and calibration are required.',
+    confidence: 0.25,
+  },
   createdAt: '2026-07-14T00:00:00.000Z',
 };

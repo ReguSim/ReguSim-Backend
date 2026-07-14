@@ -15,6 +15,11 @@ export interface TransitionDecision {
   sampledValue: number | null;
 }
 
+export interface TransitionContext {
+  prerequisitesMet: boolean;
+  effectiveDateReached: boolean;
+}
+
 const ALLOWED_TRANSITIONS: Record<ObligationState, ReadonlySet<ObligationState>> = {
   not_assessed: new Set(['assessing', 'exempt']),
   assessing: new Set(['clarification_requested', 'preparing', 'objecting', 'exempt']),
@@ -35,6 +40,7 @@ export function decideTransition(
   factors: FactorSnapshot,
   ruleSet: RuleSet,
   random: SeededRandom,
+  context: TransitionContext,
 ): TransitionDecision | null {
   if (assignment.exemptionConfirmed || event.type === 'exemption_granted') {
     return current === 'exempt'
@@ -55,6 +61,13 @@ export function decideTransition(
   }
 
   if (current === 'exempt') {
+    return null;
+  }
+
+  if (
+    (event.type === 'enforcement_notice' || event.type === 'sanction_applied') &&
+    !context.effectiveDateReached
+  ) {
     return null;
   }
 
@@ -119,7 +132,7 @@ export function decideTransition(
       return null;
     }
     if (event.type === 'deadline_approaching' || event.type === 'effective_date_reached') {
-      return guarded(current, decideDeadlineState(assignment, factors, ruleSet));
+      return guarded(current, decideDeadlineState(context.prerequisitesMet, factors, ruleSet));
     }
     if (
       event.type === 'vendor_ready' ||
@@ -127,7 +140,7 @@ export function decideTransition(
       event.type === 'guidance_issued'
     ) {
       if (
-        assignment.mandatoryPrerequisiteIds.length === 0 &&
+        context.prerequisitesMet &&
         factors.readiness >= ruleSet.thresholds.readinessForCompliance &&
         factors.netFeasibility >= 0
       ) {
@@ -193,11 +206,10 @@ export function isTransitionAllowed(before: ObligationState, after: ObligationSt
 }
 
 function decideDeadlineState(
-  assignment: StakeholderObligation,
+  prerequisitesMet: boolean,
   factors: FactorSnapshot,
   ruleSet: RuleSet,
 ): TransitionDecision {
-  const prerequisitesMet = assignment.mandatoryPrerequisiteIds.length === 0;
   if (
     prerequisitesMet &&
     factors.readiness >= ruleSet.thresholds.readinessForCompliance &&
