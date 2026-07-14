@@ -1,0 +1,71 @@
+{
+  "fixtureVersion": "1.0.0",
+  "source": "fixtures/regulations/synthetic-incident-reporting.md",
+  "disclaimer": "Synthetic evaluation fixture; not an actual regulation.",
+  "requiredActors": [
+    "Regulator",
+    "Penyelenggara",
+    "Vendor Infrastruktur",
+    "Pengguna"
+  ],
+  "requiredClauses": [
+    {
+      "modality": "obligation",
+      "actor": "Penyelenggara",
+      "actionContains": "laporan awal",
+      "deadlineContains": "24 jam",
+      "anchorContains": "Pasal 2"
+    },
+    {
+      "modality": "obligation",
+      "actor": "Penyelenggara",
+      "actionContains": "laporan lengkap",
+      "deadlineContains": "lima hari kerja",
+      "anchorContains": "Pasal 2"
+    },
+    {
+      "modality": "obligation",
+      "actor": "Vendor Infrastruktur",
+      "actionContains": "log teknis",
+      "deadlineContains": "enam jam",
+      "anchorContains": "Pasal 3"
+    },
+    {
+      "modality": "authority",
+      "actor": "Regulator",
+      "actionContains": "pedoman teknis",
+      "deadlineContains": "30 hari",
+      "anchorContains": "Pasal 4"
+    },
+    {
+      "modality": "exception",
+      "actor": "Penyelenggara",
+      "actionContains": "dikecualikan",
+      "anchorContains": "Pasal 5"
+    },
+    {
+      "modality": "sanction",
+      "actor": "Penyelenggara",
+      "actionContains": "teguran tertulis",
+      "anchorContains": "Pasal 6"
+    }
+  ],
+  "requiredRelationships": [
+    {
+      "source": "Penyelenggara",
+      "target": "Vendor Infrastruktur",
+      "type": "depends_on"
+    },
+    {
+      "source": "Regulator",
+      "target": "Penyelenggara",
+      "type": "supervises"
+    }
+  ],
+  "simulationInvariants": [
+    "Sanction cannot apply before the effective date.",
+    "A valid internal-test exception can move the relevant assignment to exempt.",
+    "Vendor delay can increase dependency friction for the reporting obligation.",
+    "The same snapshot and seed must replay identically."
+  ]
+}
