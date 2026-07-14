@@ -82,9 +82,11 @@ export function runMonteCarlo(
   const runs: SimulationRunResult[] = [];
   for (let runIndex = 0; runIndex < runCount; runIndex += 1) {
     if (options.shouldCancel?.()) {
+      const aggregate = aggregateRuns(snapshot, runs, seedBase, options.now);
+      aggregate.cancelled = true;
       return {
         runs,
-        aggregate: aggregateRuns(snapshot, runs, seedBase, options.now),
+        aggregate,
         cancelled: true,
       };
     }

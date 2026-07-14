@@ -44,6 +44,12 @@ export function runDiscreteEventSimulation(
   options: RunOptions,
 ): SimulationRunResult {
   validateSnapshot(snapshot);
+  if (
+    options.maxEvents !== undefined &&
+    (!Number.isInteger(options.maxEvents) || options.maxEvents <= 0)
+  ) {
+    throw new Error('maxEvents harus berupa integer positif.');
+  }
   const maxEvents = Math.min(MAX_EVENTS, options.maxEvents ?? MAX_EVENTS);
   const random = new SeededRandom(options.seed);
   const queue = new StablePriorityQueue<ScenarioEvent>((left, right) => {
@@ -168,7 +174,7 @@ export function runDiscreteEventSimulation(
       });
     }
 
-    const propagationLimited = event.hop >= MAX_PROPAGATION_HOPS || processed >= maxEvents;
+    let propagationLimited = event.hop >= MAX_PROPAGATION_HOPS || processed >= maxEvents;
     if (!propagationLimited && PROPAGATING_TYPES.has(event.type)) {
       for (const generated of propagateEvent(
         event,
@@ -177,6 +183,10 @@ export function runDiscreteEventSimulation(
         snapshot,
         random,
       )) {
+        if (generated.atDay > snapshot.scenario.horizonDays) {
+          propagationLimited = true;
+          continue;
+        }
         if (!seenEvents.has(eventKey(generated))) {
           queue.enqueue(generated);
           generatedEventIds.push(generated.id);
@@ -227,15 +237,31 @@ function validateSnapshot(snapshot: SimulationSnapshot): void {
   if (!snapshot.evidenceSnapshotVersion || !snapshot.scenario.evidenceSnapshotVersion) {
     throw new Error('Evidence snapshot wajib dibekukan sebelum simulasi.');
   }
+  if (!Number.isInteger(snapshot.scenario.horizonDays) || snapshot.scenario.horizonDays < 0) {
+    throw new Error('Scenario horizonDays harus berupa integer non-negatif.');
+  }
+  for (const event of snapshot.scenario.events) {
+    if (!Number.isInteger(event.atDay) || event.atDay < 0) {
+      throw new Error(`Event ${event.id} memiliki atDay yang tidak valid.`);
+    }
+  }
   const stakeholders = new Set(snapshot.stakeholders.map((entry) => entry.id));
   const obligations = new Set(snapshot.obligations.map((entry) => entry.id));
   const assignmentIds = new Set(snapshot.scenario.assignmentIds);
+  const availableAssignmentIds = new Set(snapshot.assignments.map((entry) => entry.id));
   for (const assignment of snapshot.assignments) {
     if (!stakeholders.has(assignment.stakeholderId) || !obligations.has(assignment.obligationId)) {
       throw new Error(`Assignment ${assignment.id} merujuk object yang tidak tersedia.`);
     }
     if (!assignmentIds.has(assignment.id)) {
       throw new Error(`Assignment ${assignment.id} tidak termasuk scenario snapshot.`);
+    }
+    for (const prerequisiteId of assignment.mandatoryPrerequisiteAssignmentIds) {
+      if (prerequisiteId === assignment.id || !availableAssignmentIds.has(prerequisiteId)) {
+        throw new Error(
+          `Assignment ${assignment.id} memiliki prerequisite assignment yang tidak valid: ${prerequisiteId}.`,
+        );
+      }
     }
     const hasEffectiveEvent = snapshot.scenario.events.some(
       (event) =>
