@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, type OnModuleDestroy } from '@nestjs/common';
+import { Injectable, NotFoundException, Optional, type OnModuleDestroy } from '@nestjs/common';
 import { DatabaseSync } from 'node:sqlite';
 import {
   existsSync,
@@ -9,6 +9,7 @@ import {
 } from 'node:fs';
 import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { RuntimeConfigService } from '../config/runtime-config.service';
+import { DataDirectoryLockService } from '../config/data-directory-lock.service';
 import { CURRENT_SCHEMA_VERSION, MIGRATIONS } from './migrations';
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -18,7 +19,16 @@ export class DatabaseManagerService implements OnModuleDestroy {
   private readonly connections = new Map<string, DatabaseSync>();
   private readonly projectsRoot: string;
 
-  constructor(private readonly config: RuntimeConfigService) {
+  constructor(
+    private readonly config: RuntimeConfigService,
+    @Optional() dataDirectoryLock?: DataDirectoryLockService,
+  ) {
+    if (
+      (this.config.mode !== 'test' || dataDirectoryLock !== undefined) &&
+      !dataDirectoryLock?.isHeld
+    ) {
+      throw new Error('Lock direktori data wajib aktif sebelum database dibuka.');
+    }
     this.projectsRoot = join(this.config.dataDirectory, 'projects');
     mkdirSync(this.projectsRoot, { recursive: true });
   }

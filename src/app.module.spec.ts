@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import type { INestApplication } from '@nestjs/common';
 import { afterEach, describe, expect, it } from 'vitest';
 import { AppModule } from './app.module';
+import { DataDirectoryLockService } from './config/data-directory-lock.service';
 import { DatabaseManagerService } from './persistence/database-manager.service';
 
 describe('AppModule bootstrap', () => {
@@ -36,6 +37,12 @@ describe('AppModule bootstrap', () => {
     await app.init();
 
     expect(app.get(DatabaseManagerService)).toBeInstanceOf(DatabaseManagerService);
+    const dataDirectoryLock = app.get(DataDirectoryLockService);
+    expect(dataDirectoryLock.isHeld).toBe(true);
+
+    await app.close();
+    app = undefined;
+    expect(dataDirectoryLock.isHeld).toBe(false);
   });
 });
 
