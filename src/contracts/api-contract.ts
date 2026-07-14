@@ -1,0 +1,207 @@
+import type {
+  CompilerCandidate,
+  DocumentRecord,
+  Obligation,
+  Project,
+  Relationship,
+  Scenario,
+  SimulationAggregate,
+  Stakeholder,
+  StakeholderObligation,
+} from '../domain/model';
+
+export const API_CONTRACT_VERSION = '2026-07-14.v1' as const;
+
+export interface ApiEnvelope<T> {
+  apiContractVersion: typeof API_CONTRACT_VERSION;
+  data: T;
+}
+
+export interface ApiErrorEnvelope {
+  apiContractVersion: typeof API_CONTRACT_VERSION;
+  error: {
+    code: string;
+    message: string;
+    details: unknown;
+    requestId: string;
+  };
+}
+
+export type RuntimeComponentStatus = 'ready' | 'degraded' | 'unavailable';
+
+export interface RuntimeResponse {
+  status: RuntimeComponentStatus;
+  apiVersion: string;
+  apiContractVersion: typeof API_CONTRACT_VERSION;
+  mode: 'development' | 'production' | 'test';
+  database: { status: RuntimeComponentStatus; engine: 'node:sqlite'; sqliteVersion: string };
+  model: {
+    status: RuntimeComponentStatus;
+    provider: 'ollama' | 'deterministic-fallback';
+    model: string | null;
+    reason: string | null;
+  };
+  security: {
+    loopbackOnly: true;
+    tokenRequired: true;
+    telemetryEnabled: false;
+  };
+}
+
+export interface ProjectSummary extends Project {
+  counts: {
+    documents: number;
+    pendingCandidates: number;
+    stakeholders: number;
+    obligations: number;
+    scenarios: number;
+    simulations: number;
+  };
+}
+
+export interface WorkspaceResponse {
+  project: Project;
+  documents: DocumentRecord[];
+  compilerCandidates: CompilerCandidate[];
+  stakeholders: Stakeholder[];
+  obligations: Obligation[];
+  relationships: Relationship[];
+  assignments: StakeholderObligation[];
+  scenarios: Scenario[];
+  jobs: JobResponse[];
+  evidenceSnapshot: EvidenceSnapshotResponse | null;
+}
+
+export type JobType =
+  | 'document_import'
+  | 'compiler'
+  | 'simulation'
+  | 'report'
+  | 'backup'
+  | 'diagnostics';
+export type JobStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
+
+export interface JobResponse {
+  id: string;
+  projectId: string;
+  type: JobType;
+  status: JobStatus;
+  progress: number;
+  phase: string;
+  cancelRequested: boolean;
+  resultRef: string | null;
+  errorCode: string | null;
+  errorMessage: string | null;
+  createdAt: string;
+  startedAt: string | null;
+  completedAt: string | null;
+}
+
+export interface EvidenceSnapshotResponse {
+  version: string;
+  projectId: string;
+  documentHashes: string[];
+  acceptedCandidateIds: string[];
+  stakeholderModelVersion: string;
+  createdAt: string;
+}
+
+export interface ScenarioValidationResponse {
+  valid: boolean;
+  errors: Array<{ code: string; message: string; path: string }>;
+  warnings: Array<{ code: string; message: string; path: string }>;
+  evidenceSnapshotVersion: string | null;
+}
+
+export interface SimulationBatchResponse {
+  id: string;
+  projectId: string;
+  scenarioId: string;
+  scenarioVersion: number;
+  status: JobStatus;
+  runCount: number;
+  completedRuns: number;
+  seedBase: number;
+  jobId: string;
+  aggregate: SimulationAggregate | null;
+  manifest: SimulationManifestResponse;
+  createdAt: string;
+  completedAt: string | null;
+}
+
+export interface SimulationManifestResponse {
+  scenarioId: string;
+  scenarioVersion: number;
+  evidenceSnapshotVersion: string;
+  documentHashes: string[];
+  stakeholderModelVersion: string;
+  compilerVersion: string;
+  ruleSetVersion: string;
+  modelManifest: { provider: string; model: string; version: string } | null;
+  embeddingManifest: { provider: string; model: string; version: string } | null;
+  applicationVersion: string;
+  seedBase: number;
+  locale: string;
+  timezone: string;
+}
+
+export interface ReportResponse {
+  id: string;
+  simulationBatchId: string;
+  structured: Record<string, unknown>;
+  markdown: string;
+  narrativeProvider: 'ollama' | 'deterministic-fallback';
+  createdAt: string;
+}
+
+export interface ChatResponse {
+  chatId: string;
+  simulationBatchId: string;
+  stakeholderId: string;
+  messages: ChatMessageResponse[];
+}
+
+export interface ChatMessageResponse {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  evidenceIds: string[];
+  limitation: string | null;
+  modelManifest: { provider: string; model: string; version: string } | null;
+  createdAt: string;
+}
+
+export interface ExportArtifactResponse {
+  id: string;
+  kind: 'markdown' | 'pdf';
+  filename: string;
+  sha256: string;
+  sizeBytes: number;
+  createdAt: string;
+}
+
+export interface BackupResponse {
+  id: string;
+  projectId: string;
+  filename: string;
+  sha256: string;
+  sizeBytes: number;
+  schemaVersion: number;
+  includesSourceDocuments: boolean;
+  createdAt: string;
+}
+
+export interface DiagnosticBundleResponse {
+  id: string;
+  projectId: string | null;
+  filename: string;
+  sha256: string;
+  sizeBytes: number;
+  rawContentIncluded: boolean;
+  redactions: string[];
+  createdAt: string;
+}
+
+export function envelope<T>(data: T): ApiEnvelope<T> {
+  return { apiContractVersion: API_CONTRACT_VERSION, data };
+}

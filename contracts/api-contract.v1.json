@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://regusim.local/contracts/2026-07-14.v1",
+  "title": "ReguSim NewGen Local API contract",
+  "apiContractVersion": "2026-07-14.v1",
+  "baseUrl": "http://127.0.0.1:43123",
+  "authentication": {
+    "header": "x-regusim-token",
+    "production": "A fresh token is injected by Tauri through REGUSIM_SESSION_TOKEN on every startup.",
+    "development": "REGUSIM_LOCAL_TOKEN may be used only for browser development and tests."
+  },
+  "envelope": {
+    "success": { "required": ["apiContractVersion", "data"] },
+    "error": { "required": ["apiContractVersion", "error"] }
+  },
+  "endpoints": [
+    { "method": "GET", "path": "/health", "auth": false, "response": "health" },
+    { "method": "GET", "path": "/runtime", "auth": true, "response": "RuntimeResponse" },
+    { "method": "GET", "path": "/api-contract", "auth": false, "response": "ApiContract" },
+    { "method": "GET", "path": "/projects", "auth": true, "response": "ProjectSummary[]" },
+    { "method": "POST", "path": "/projects", "auth": true, "response": "ProjectSummary" },
+    { "method": "GET", "path": "/projects/:projectId/workspace", "auth": true, "response": "WorkspaceResponse" },
+    { "method": "PATCH", "path": "/projects/:projectId", "auth": true, "response": "ProjectSummary" },
+    { "method": "DELETE", "path": "/projects/:projectId", "auth": true, "response": "DeletionReceipt" },
+    { "method": "POST", "path": "/projects/:projectId/documents", "auth": true, "response": "JobResponse" },
+    { "method": "PATCH", "path": "/projects/:projectId/documents/:documentId", "auth": true, "response": "DocumentRecord" },
+    { "method": "GET", "path": "/projects/:projectId/passages/:passageId", "auth": true, "response": "Passage" },
+    { "method": "GET", "path": "/projects/:projectId/search", "auth": true, "response": "SearchResult[]" },
+    { "method": "POST", "path": "/projects/:projectId/compiler-jobs", "auth": true, "response": "JobResponse" },
+    { "method": "PATCH", "path": "/projects/:projectId/compiler-candidates/:candidateId", "auth": true, "response": "CompilerCandidate" },
+    { "method": "POST", "path": "/projects/:projectId/evidence-snapshots", "auth": true, "response": "EvidenceSnapshotResponse" },
+    { "method": "POST", "path": "/projects/:projectId/stakeholders", "auth": true, "response": "Stakeholder" },
+    { "method": "PUT", "path": "/projects/:projectId/stakeholders/:stakeholderId", "auth": true, "response": "Stakeholder" },
+    { "method": "POST", "path": "/projects/:projectId/relationships", "auth": true, "response": "Relationship" },
+    { "method": "PUT", "path": "/projects/:projectId/relationships/:relationshipId", "auth": true, "response": "Relationship" },
+    { "method": "PUT", "path": "/projects/:projectId/scenarios/:scenarioId", "auth": true, "response": "Scenario" },
+    { "method": "POST", "path": "/scenarios/:scenarioId/validate", "auth": true, "response": "ScenarioValidationResponse" },
+    { "method": "POST", "path": "/scenarios/:scenarioId/simulations", "auth": true, "response": "SimulationBatchResponse" },
+    { "method": "GET", "path": "/simulations/:simulationId/progress", "auth": true, "response": "SimulationBatchResponse" },
+    { "method": "GET", "path": "/simulations/:simulationId/results", "auth": true, "response": "SimulationBatchResponse" },
+    { "method": "GET", "path": "/simulations/:simulationId/traces", "auth": true, "response": "SimulationRunTrace" },
+    { "method": "POST", "path": "/simulations/:simulationId/reports", "auth": true, "response": "ReportResponse" },
+    { "method": "GET", "path": "/simulations/:simulationId/entities/:stakeholderId/chat", "auth": true, "response": "ChatResponse" },
+    { "method": "POST", "path": "/simulations/:simulationId/entities/:stakeholderId/chat", "auth": true, "response": "ChatResponse" },
+    { "method": "POST", "path": "/projects/:projectId/export", "auth": true, "response": "ExportArtifactResponse[]" },
+    { "method": "POST", "path": "/projects/:projectId/backup", "auth": true, "response": "BackupResponse" },
+    { "method": "POST", "path": "/projects/:projectId/restore", "auth": true, "response": "ProjectSummary" },
+    { "method": "POST", "path": "/diagnostics", "auth": true, "response": "DiagnosticBundleResponse" },
+    { "method": "GET", "path": "/jobs/:jobId", "auth": true, "response": "JobResponse" },
+    { "method": "POST", "path": "/jobs/:jobId/cancel", "auth": true, "response": "JobResponse" }
+  ],
+  "invariants": [
+    "All authenticated responses use the versioned envelope.",
+    "Source anchors include documentId, page, section, paragraph, offsets, and excerpt.",
+    "Simulation never mutates a frozen scenario or evidence snapshot.",
+    "LLM output never changes computed state or aggregate results.",
+    "Backup, export, and diagnostics use different response types.",
+    "Diagnostic bundles exclude raw document and chat content unless explicit consent is true."
+  ]
+}

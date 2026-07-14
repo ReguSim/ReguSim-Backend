@@ -57,6 +57,10 @@ export interface DocumentRecord {
   parserVersion: string;
   status: DocumentStatus;
   warnings: string[];
+  passageCount: number;
+  pageCount: number | null;
+  hasTextLayer: boolean | null;
+  ocrGenerated: boolean;
   importedAt: string;
 }
 
@@ -101,6 +105,7 @@ export interface CompilerCandidate {
   extractionConfidence: number;
   provenance: Provenance;
   reviewStatus: ReviewStatus;
+  validationIssues: string[];
   reviewerNote: string | null;
   materializedStakeholderId: Id | null;
   materializedObligationId: Id | null;
@@ -259,6 +264,7 @@ export interface Scenario {
   policyObjective: string;
   startDate: string;
   horizonDays: number;
+  selectedDocumentIds: Id[];
   stakeholderIds: Id[];
   obligationIds: Id[];
   assignmentIds: Id[];

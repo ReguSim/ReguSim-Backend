@@ -88,8 +88,11 @@ export const reviewCandidateSchema = z
     object: z.string().trim().max(2_000).nullable().optional(),
     trigger: z.string().trim().max(2_000).nullable().optional(),
     deadline: z.string().trim().max(500).nullable().optional(),
+    frequency: z.string().trim().max(500).nullable().optional(),
+    threshold: z.string().trim().max(500).nullable().optional(),
     exception: z.string().trim().max(2_000).nullable().optional(),
     sanctionOrConsequence: z.string().trim().max(2_000).nullable().optional(),
+    sector: z.string().trim().max(500).nullable().optional(),
   })
   .strict();
 
@@ -189,6 +192,7 @@ export const upsertScenarioSchema = z
     policyObjective: nonEmpty.max(3_000),
     startDate: z.string().date(),
     horizonDays: z.number().int().min(1).max(3_650),
+    selectedDocumentIds: z.array(id).min(1),
     stakeholderIds: z.array(id).min(1),
     obligationIds: z.array(id).min(1),
     assignmentIds: z.array(id).min(1),
