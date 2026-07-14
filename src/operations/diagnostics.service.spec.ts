@@ -1,4 +1,5 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { UnprocessableEntityException } from '@nestjs/common';
+import { appendFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -57,6 +58,10 @@ describe('DiagnosticsService privacy boundary', () => {
     );
 
     expect(response.rawContentIncluded).toBe(false);
+    expect(response.contentType).toBe('application/json; charset=utf-8');
+    expect(response.downloadPath).toBe(
+      `/projects/${projectId}/diagnostics/${response.id}/download`,
+    );
     expect(serialized).not.toContain(PRIVATE_POLICY_MARKER);
     expect(serialized).not.toContain(TOKEN);
     expect(serialized).toContain('project_name_description_and_policy_question');
@@ -87,6 +92,20 @@ describe('DiagnosticsService privacy boundary', () => {
         consent: false,
       }).success,
     ).toBe(false);
+  });
+
+  it('persists global download metadata and rejects modified bundle bytes', () => {
+    const response = diagnostics.create({
+      projectId: null,
+      includeRawContent: false,
+      consent: false,
+    });
+    const downloaded = diagnostics.download(response.id, null);
+    expect(downloaded.bundle).toEqual(response);
+    expect(readFileSync(downloaded.path, 'utf8')).toContain('regusim-diagnostic-bundle');
+
+    appendFileSync(downloaded.path, Buffer.from('tamper'));
+    expect(() => diagnostics.download(response.id, null)).toThrow(UnprocessableEntityException);
   });
 });
 

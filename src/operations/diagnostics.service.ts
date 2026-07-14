@@ -1,8 +1,8 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { isAbsolute, relative, resolve } from 'node:path';
-import type { z } from 'zod';
+import { z } from 'zod';
 import { RuntimeConfigService } from '../config/runtime-config.service';
 import type { DiagnosticBundleResponse, JobResponse } from '../contracts/api-contract';
 import type { DocumentRecord, Passage } from '../domain/model';
@@ -34,6 +34,27 @@ const TABLES = [
 
 const MAX_RAW_PASSAGES = 2_000;
 const MAX_RAW_MESSAGES = 1_000;
+const DIAGNOSTIC_CONTENT_TYPE = 'application/json; charset=utf-8' as const;
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const diagnosticBundleMetadataSchema = z
+  .object({
+    id: z.string().uuid(),
+    projectId: z.string().uuid().nullable(),
+    filename: z.string().min(1).max(100),
+    contentType: z.literal(DIAGNOSTIC_CONTENT_TYPE),
+    downloadPath: z.string().startsWith('/').max(500),
+    sha256: z.string().regex(/^[a-f0-9]{64}$/),
+    sizeBytes: z.number().int().min(1),
+    rawContentIncluded: z.boolean(),
+    redactions: z.array(z.string().min(1).max(200)).max(100),
+    createdAt: z.string().min(1).max(100),
+  })
+  .strict();
+
+export interface DownloadedDiagnostic {
+  bundle: DiagnosticBundleResponse;
+  path: string;
+}
 
 @Injectable()
 export class DiagnosticsService {
@@ -71,8 +92,7 @@ export class DiagnosticsService {
         rawContentIncluded: input.includeRawContent,
         explicitConsentRecorded: input.includeRawContent && input.consent,
         redactions,
-        note:
-          'Diagnostic bundle adalah data lokal sensitif. Periksa kembali sebelum dibagikan ke pihak lain.',
+        note: 'Diagnostic bundle adalah data lokal sensitif. Periksa kembali sebelum dibagikan ke pihak lain.',
       },
     };
     const serialized = `${JSON.stringify(payload, null, 2)}\n`;
@@ -85,6 +105,10 @@ export class DiagnosticsService {
       id,
       projectId: input.projectId,
       filename,
+      contentType: DIAGNOSTIC_CONTENT_TYPE,
+      downloadPath: input.projectId
+        ? `/projects/${input.projectId}/diagnostics/${id}/download`
+        : `/diagnostics/${id}/download`,
       sha256: createHash('sha256').update(serialized).digest('hex'),
       sizeBytes: Buffer.byteLength(serialized),
       rawContentIncluded: input.includeRawContent,
@@ -109,8 +133,67 @@ export class DiagnosticsService {
           sizeBytes: response.sizeBytes,
         },
       });
+    } else {
+      const metadataPath = resolve(directory, `${id}.metadata.json`);
+      assertContained(directory, metadataPath);
+      writeFileSync(metadataPath, `${JSON.stringify(response, null, 2)}\n`, {
+        flag: 'wx',
+        mode: 0o600,
+      });
     }
     return response;
+  }
+
+  download(diagnosticId: string, projectId: string | null): DownloadedDiagnostic {
+    if (!UUID_PATTERN.test(diagnosticId)) throw diagnosticNotFound();
+    const directory = this.diagnosticsDirectory(projectId);
+    const bundle = projectId
+      ? this.projectBundle(projectId, diagnosticId)
+      : this.globalBundle(directory, diagnosticId);
+    if (bundle.filename !== `${diagnosticId}.diagnostic.json`) throw diagnosticNotFound();
+    const path = resolve(directory, bundle.filename);
+    assertContained(directory, path);
+    if (!existsSync(path)) throw diagnosticNotFound();
+    const stat = lstatSync(path);
+    if (
+      !stat.isFile() ||
+      stat.isSymbolicLink() ||
+      stat.size !== bundle.sizeBytes ||
+      createHash('sha256').update(readFileSync(path)).digest('hex') !== bundle.sha256
+    ) {
+      throw new UnprocessableEntityException({
+        code: 'DIAGNOSTIC_INTEGRITY_FAILED',
+        message: 'Ukuran atau checksum diagnostic bundle tidak cocok.',
+      });
+    }
+    return { bundle, path };
+  }
+
+  private projectBundle(projectId: string, diagnosticId: string): DiagnosticBundleResponse {
+    this.projects.get(projectId);
+    const row = this.databases
+      .get(projectId)
+      .prepare(
+        `SELECT data_json FROM artifacts
+         WHERE id = ? AND project_id = ? AND kind = 'diagnostic'`,
+      )
+      .get(diagnosticId, projectId) as { data_json: string } | undefined;
+    if (!row) throw diagnosticNotFound();
+    return parseBundleMetadata(row.data_json, diagnosticId, projectId);
+  }
+
+  private globalBundle(directory: string, diagnosticId: string): DiagnosticBundleResponse {
+    const metadataPath = resolve(directory, `${diagnosticId}.metadata.json`);
+    assertContained(directory, metadataPath);
+    if (
+      !existsSync(metadataPath) ||
+      !lstatSync(metadataPath).isFile() ||
+      lstatSync(metadataPath).isSymbolicLink() ||
+      statSync(metadataPath).size > 1024 * 1024
+    ) {
+      throw diagnosticNotFound();
+    }
+    return parseBundleMetadata(readFileSync(metadataPath, 'utf8'), diagnosticId, null);
   }
 
   private projectDiagnostics(projectId: string, input: DiagnosticsInput) {
@@ -255,17 +338,18 @@ export class DiagnosticsService {
   }
 }
 
-function count(database: ReturnType<DatabaseManagerService['get']>, table: string, projectId: string) {
+function count(
+  database: ReturnType<DatabaseManagerService['get']>,
+  table: string,
+  projectId: string,
+) {
   const row = database
     .prepare(`SELECT COUNT(*) AS count FROM ${table} WHERE project_id = ?`)
     .get(projectId) as { count: number };
   return Number(row.count);
 }
 
-function countChatMessages(
-  database: ReturnType<DatabaseManagerService['get']>,
-  projectId: string,
-) {
+function countChatMessages(database: ReturnType<DatabaseManagerService['get']>, projectId: string) {
   const row = database
     .prepare(
       `SELECT COUNT(*) AS count FROM chat_messages m
@@ -300,6 +384,40 @@ function defaultRedactions(includeRawContent: boolean): string[] {
     );
   }
   return redactions;
+}
+
+function parseBundleMetadata(
+  serialized: string,
+  diagnosticId: string,
+  projectId: string | null,
+): DiagnosticBundleResponse {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(serialized) as unknown;
+  } catch {
+    throw diagnosticNotFound();
+  }
+  const parsed = diagnosticBundleMetadataSchema.safeParse(raw);
+  if (!parsed.success || parsed.data.id !== diagnosticId || parsed.data.projectId !== projectId) {
+    throw diagnosticNotFound();
+  }
+  const expectedPath = projectId
+    ? `/projects/${projectId}/diagnostics/${diagnosticId}/download`
+    : `/diagnostics/${diagnosticId}/download`;
+  if (
+    parsed.data.filename !== `${diagnosticId}.diagnostic.json` ||
+    parsed.data.downloadPath !== expectedPath
+  ) {
+    throw diagnosticNotFound();
+  }
+  return parsed.data;
+}
+
+function diagnosticNotFound(): NotFoundException {
+  return new NotFoundException({
+    code: 'DIAGNOSTIC_NOT_FOUND',
+    message: 'Diagnostic bundle tidak ditemukan.',
+  });
 }
 
 function assertContained(root: string, target: string): void {

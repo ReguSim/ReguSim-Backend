@@ -265,6 +265,20 @@
       "request": "DiagnosticsRequest",
       "response": "DiagnosticBundleResponse"
     },
+    {
+      "method": "GET",
+      "path": "/diagnostics/:diagnosticId/download",
+      "auth": true,
+      "response": "binary",
+      "binary": true
+    },
+    {
+      "method": "GET",
+      "path": "/projects/:projectId/diagnostics/:diagnosticId/download",
+      "auth": true,
+      "response": "binary",
+      "binary": true
+    },
     { "method": "GET", "path": "/jobs/:jobId", "auth": true, "response": "JobResponse" },
     { "method": "POST", "path": "/jobs/:jobId/cancel", "auth": true, "response": "JobResponse" }
   ],
