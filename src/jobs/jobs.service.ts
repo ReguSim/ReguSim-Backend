@@ -1,12 +1,47 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, type OnModuleInit } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import type { JobResponse, JobStatus, JobType } from '../contracts/api-contract';
 import { DatabaseManagerService } from '../persistence/database-manager.service';
-import { json, readJsonRow } from '../persistence/json-store';
+import { json, readJsonRow, readJsonRows } from '../persistence/json-store';
 
 @Injectable()
-export class JobsService {
+export class JobsService implements OnModuleInit {
   constructor(private readonly databases: DatabaseManagerService) {}
+
+  onModuleInit(): void {
+    const completedAt = new Date().toISOString();
+    for (const projectId of this.databases.listProjectIds()) {
+      const database = this.databases.get(projectId);
+      const interrupted = readJsonRows<JobResponse>(
+        database,
+        "SELECT data_json FROM jobs WHERE status IN ('queued', 'running') ORDER BY created_at ASC",
+      );
+      if (interrupted.length === 0) continue;
+
+      const update = database.prepare(
+        'UPDATE jobs SET status = ?, data_json = ?, updated_at = ? WHERE id = ?',
+      );
+      database.exec('BEGIN IMMEDIATE');
+      try {
+        for (const job of interrupted) {
+          const recovered: JobResponse = {
+            ...job,
+            status: 'failed',
+            phase: 'interrupted',
+            errorCode: 'PROCESS_RESTARTED',
+            errorMessage:
+              'Proses lokal berhenti sebelum job selesai. Jalankan ulang operasi untuk melanjutkan.',
+            completedAt,
+          };
+          update.run(recovered.status, json(recovered), completedAt, recovered.id);
+        }
+        database.exec('COMMIT');
+      } catch (error) {
+        database.exec('ROLLBACK');
+        throw error;
+      }
+    }
+  }
 
   create(projectId: string, type: JobType, phase = 'queued'): JobResponse {
     const database = this.databases.get(projectId);
