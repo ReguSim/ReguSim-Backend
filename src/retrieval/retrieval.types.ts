@@ -1,0 +1,68 @@
+import type { CompilerCandidate, DocumentRecord, Passage } from '../domain/model';
+import type { EmbeddingManifest } from './embedding-provider';
+import type { RelationshipExpansion } from './relationship-expander';
+
+export type RetrievalDegradationCode =
+  | 'LEXICAL_QUERY_EMPTY'
+  | 'LEXICAL_UNAVAILABLE'
+  | 'SEMANTIC_DISABLED'
+  | 'SEMANTIC_NOT_CONFIGURED'
+  | 'SEMANTIC_INDEX_EMPTY'
+  | 'SEMANTIC_UNAVAILABLE'
+  | 'EMBEDDING_DIMENSION_MISMATCH'
+  | 'STALE_EMBEDDING_SKIPPED';
+
+export interface RetrievalDegradation {
+  code: RetrievalDegradationCode;
+  message: string;
+}
+
+export type NoAnswerReason = 'EMPTY_QUERY' | 'NO_ELIGIBLE_PASSAGES' | 'EVIDENCE_INSUFFICIENT';
+
+export interface EvidenceRetrievalHit {
+  passage: Passage;
+  document: DocumentRecord;
+  candidateIds: string[];
+  scores: {
+    rrf: number;
+    lexicalRank: number | null;
+    lexicalBm25: number | null;
+    semanticRank: number | null;
+    cosine: number | null;
+  };
+  matchedBy: Array<'lexical' | 'semantic'>;
+  matchedStakeholderIds: string[];
+  stakeholderHopById: Record<string, number>;
+}
+
+export interface HybridRetrievalResponse {
+  status: 'ok' | 'degraded' | 'no_answer';
+  query: string;
+  results: EvidenceRetrievalHit[];
+  evidenceIds: string[];
+  answerability: {
+    sufficient: boolean;
+    reason: NoAnswerReason | null;
+    minimumEvidence: number;
+    retrievedEvidence: number;
+    message: string;
+  };
+  degradations: RetrievalDegradation[];
+  embeddingManifest: EmbeddingManifest | null;
+  relationshipExpansion: RelationshipExpansion;
+}
+
+export interface EmbeddingIndexResponse {
+  status: 'completed' | 'degraded' | 'no_passages';
+  indexed: number;
+  skippedUnchanged: number;
+  manifest: EmbeddingManifest | null;
+  degradations: RetrievalDegradation[];
+}
+
+export interface EligibleEvidence {
+  passage: Passage;
+  document: DocumentRecord;
+  candidates: CompilerCandidate[];
+  matchedStakeholderIds: string[];
+}
