@@ -30,7 +30,7 @@ Run all repository checks:
 pnpm verify
 ```
 
-Ollama is optional for deterministic development. An empty `REGUSIM_OLLAMA_MODEL` produces a degraded runtime with fallback behavior; it does not close the live-AI release gate.
+Ollama is optional for deterministic development. An empty `REGUSIM_OLLAMA_MODEL` produces a degraded runtime with fallback behavior; it does not close the live-AI release gate. Approved releases pin both generation and embedding checkpoints with the SHA-256 digest variables documented in `.env.example`; runtime manifests are populated only from validated local `/api/tags` digests.
 
 ## Documentation
 

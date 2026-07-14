@@ -47,6 +47,9 @@ $env:REGUSIM_ALLOWED_ORIGINS = 'http://127.0.0.1:1420,http://localhost:1420,http
 $env:REGUSIM_MAX_FILE_BYTES = '52428800'
 $env:REGUSIM_OLLAMA_URL = 'http://127.0.0.1:11434'
 $env:REGUSIM_OLLAMA_MODEL = ''
+$env:REGUSIM_OLLAMA_MODEL_DIGEST = ''
+$env:REGUSIM_OLLAMA_EMBEDDING_MODEL = ''
+$env:REGUSIM_OLLAMA_EMBEDDING_MODEL_DIGEST = ''
 ```
 
 Jangan menaruh token production di `.env`, source code, screenshot, terminal transcript, atau command yang disimpan sebagai artifact. Production wajib menerima `REGUSIM_SESSION_TOKEN` acak minimal 32 karakter dari bootstrap Tauri pada setiap startup.
@@ -92,24 +95,29 @@ Periksa hasil berikut:
 - `apiContractVersion` cocok dengan snapshot kontrak frontend;
 - `security.loopbackOnly=true`, `tokenRequired=true`, dan `telemetryEnabled=false`;
 - database melaporkan versi SQLite;
-- model `degraded` saat model belum dikonfigurasi, atau `ready` hanya saat runtime live yang disetujui benar-benar terjangkau.
+- `models.generation` dan `models.embedding` diperiksa terpisah;
+- setiap model hanya `ready` setelah nama/tag dan digest SHA-256 valid ditemukan pada `/api/tags`;
+- digest yang berbeda dari pin konfigurasi membuat komponen `degraded`, tanpa memakai `created_at` generasi sebagai versi model.
 
 Jangan mencetak object header atau token saat menyimpan bukti smoke test.
 
 ## Environment variables
 
-| Variable                  | Mode/default                   | Aturan operasional                                                                                      |
-| ------------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------- |
-| `NODE_ENV`                | `development` bila kosong      | Nilai yang dikenali: `development`, `test`, `production`.                                               |
-| `REGUSIM_SESSION_TOKEN`   | wajib di production            | Acak, minimal 32 karakter, ephemeral, disuntikkan Tauri, tidak ditulis ke disk/log.                     |
-| `REGUSIM_LOCAL_TOKEN`     | wajib di development           | Minimal 16 karakter; hanya browser development/test, tidak boleh dikirim sebagai credential production. |
-| `REGUSIM_HOST`            | `127.0.0.1`                    | Nilai lain ditolak.                                                                                     |
-| `REGUSIM_PORT`            | `43123`                        | Integer `1024..65535`; release desktop dapat memilih port melalui bootstrap.                            |
-| `REGUSIM_DATA_DIR`        | `./runtime-data`               | Gunakan path lokal yang hak akses dan retention-nya dikontrol institusi.                                |
-| `REGUSIM_ALLOWED_ORIGINS` | origin Vite/Tauri yang dikenal | Daftar exact origin dipisah koma; wildcard dilarang.                                                    |
-| `REGUSIM_MAX_FILE_BYTES`  | 50 MiB                         | Integer `1..250 MiB`; batas lain seperti page/time tetap wajib diuji pada parser.                       |
-| `REGUSIM_OLLAMA_URL`      | `http://127.0.0.1:11434`       | Harus HTTP loopback; cloud endpoint tidak diterima sebagai default.                                     |
-| `REGUSIM_OLLAMA_MODEL`    | kosong                         | Exact model yang telah disetujui; kosong berarti deterministic fallback/degraded runtime.               |
+| Variable                                | Mode/default                   | Aturan operasional                                                                                                              |
+| --------------------------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------- |
+| `NODE_ENV`                              | `development` bila kosong      | Nilai yang dikenali: `development`, `test`, `production`.                                                                       |
+| `REGUSIM_SESSION_TOKEN`                 | wajib di production            | Acak, minimal 32 karakter, ephemeral, disuntikkan Tauri, tidak ditulis ke disk/log.                                             |
+| `REGUSIM_LOCAL_TOKEN`                   | wajib di development           | Minimal 16 karakter; hanya browser development/test, tidak boleh dikirim sebagai credential production.                         |
+| `REGUSIM_HOST`                          | `127.0.0.1`                    | Nilai lain ditolak.                                                                                                             |
+| `REGUSIM_PORT`                          | `43123`                        | Integer `1024..65535`; release desktop dapat memilih port melalui bootstrap.                                                    |
+| `REGUSIM_DATA_DIR`                      | `./runtime-data`               | Gunakan path lokal yang hak akses dan retention-nya dikontrol institusi.                                                        |
+| `REGUSIM_ALLOWED_ORIGINS`               | origin Vite/Tauri yang dikenal | Daftar exact origin dipisah koma; wildcard dilarang.                                                                            |
+| `REGUSIM_MAX_FILE_BYTES`                | 50 MiB                         | Integer `1..250 MiB`; batas lain seperti page/time tetap wajib diuji pada parser.                                               |
+| `REGUSIM_OLLAMA_URL`                    | `http://127.0.0.1:11434`       | Harus HTTP loopback; cloud endpoint tidak diterima sebagai default.                                                             |
+| `REGUSIM_OLLAMA_MODEL`                  | kosong                         | Exact generation model/tag; kosong berarti deterministic fallback/degraded runtime.                                             |
+| `REGUSIM_OLLAMA_MODEL_DIGEST`           | kosong                         | SHA-256 dari `/api/tags`; opsional untuk dev, wajib dipin pada release approved. Mismatch gagal tertutup.                       |
+| `REGUSIM_OLLAMA_EMBEDDING_MODEL`        | kosong                         | Exact embedding model/tag; kosong menonaktifkan semantic retrieval dan tidak membuat manifest semu.                             |
+| `REGUSIM_OLLAMA_EMBEDDING_MODEL_DIGEST` | kosong                         | SHA-256 embedding dari `/api/tags`; opsional untuk dev, wajib dipin pada release approved. Mismatch menggagalkan semantic path. |
 
 ## Perintah kualitas
 
