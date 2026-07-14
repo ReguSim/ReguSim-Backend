@@ -57,6 +57,15 @@ export class SystemController {
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}`);
       }
+      const availableModels = ollamaModelNames(await response.json());
+      if (!hasConfiguredModel(availableModels, this.config.ollamaModel)) {
+        return {
+          status: 'degraded',
+          provider: 'deterministic-fallback',
+          model: this.config.ollamaModel,
+          reason: `Model ${this.config.ollamaModel} belum tersedia pada runtime Ollama lokal.`,
+        };
+      }
       return {
         status: 'ready',
         provider: 'ollama',
@@ -72,6 +81,30 @@ export class SystemController {
       };
     }
   }
+}
+
+function ollamaModelNames(value: unknown): string[] {
+  if (!value || typeof value !== 'object') {
+    return [];
+  }
+  const models = (value as Record<string, unknown>).models;
+  if (!Array.isArray(models)) return [];
+  return models.flatMap((entry: unknown) => {
+    if (!entry || typeof entry !== 'object') return [];
+    const model = entry as Record<string, unknown>;
+    const candidates = [
+      model.name,
+      model.model,
+    ];
+    return candidates.filter((candidate): candidate is string => typeof candidate === 'string');
+  });
+}
+
+function hasConfiguredModel(available: string[], configured: string): boolean {
+  return available.some(
+    (candidate) =>
+      candidate === configured || (!configured.includes(':') && candidate === `${configured}:latest`),
+  );
 }
 
 function sqliteVersionOfRuntime(): string {
