@@ -8,6 +8,7 @@ import type {
 } from '../domain/model';
 import { runDiscreteEventSimulation } from './engine';
 import { deriveSeed } from './seeded-random';
+import { notPerformedSensitivity } from './sensitivity';
 
 const ALL_STATES: ObligationState[] = [
   'not_assessed',
@@ -137,8 +138,7 @@ export function aggregateRuns(
       obligationId: assignment.obligationId,
       stateFrequencies,
       stateIntervals,
-      delayedOrNonCompliantFrequency:
-        stateFrequencies.delayed + stateFrequencies.non_compliant,
+      delayedOrNonCompliantFrequency: stateFrequencies.delayed + stateFrequencies.non_compliant,
       medianDaysToCompliant: median(times),
     };
   });
@@ -190,8 +190,12 @@ export function aggregateRuns(
       .sort((left, right) => right.meanContribution - left.meanContribution),
     incompleteRunCount: runs.filter((run) => !run.complete).length,
     outlierRunIndices: runs
-      .filter((_, index) => outcomeStd > 0 && Math.abs(outcomeScores[index]! - outcomeMean) > 2 * outcomeStd)
+      .filter(
+        (_, index) =>
+          outcomeStd > 0 && Math.abs(outcomeScores[index]! - outcomeMean) > 2 * outcomeStd,
+      )
       .map((run) => run.runIndex),
+    sensitivity: notPerformedSensitivity(seedBase, 'APPLICATION_LAYER_NOT_RUN'),
     converged: runCount < 30 ? null : estimateConvergence(runs),
     cancelled: false,
     generatedAt: now,
@@ -241,7 +245,5 @@ function median(values: number[]): number | null {
   }
   const sorted = [...values].sort((left, right) => left - right);
   const middle = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 0
-    ? (sorted[middle - 1]! + sorted[middle]!) / 2
-    : sorted[middle]!;
+  return sorted.length % 2 === 0 ? (sorted[middle - 1]! + sorted[middle]!) / 2 : sorted[middle]!;
 }

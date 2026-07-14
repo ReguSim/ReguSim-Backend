@@ -400,6 +400,50 @@ export interface AssignmentAggregate {
   medianDaysToCompliant: number | null;
 }
 
+export type SensitivityScope =
+  | { type: 'scenario_parameter'; scenarioId: Id; key: string }
+  | { type: 'stakeholder_attribute'; stakeholderId: Id; key: string };
+
+export interface SensitivityEffect {
+  factorId: string;
+  scope: SensitivityScope;
+  lowValue: number;
+  highValue: number;
+  baselineMetric: number;
+  lowMetric: number;
+  highMetric: number;
+  magnitude: number;
+  absoluteMagnitude: number;
+  direction: 'increases_risk' | 'decreases_risk' | 'neutral';
+  lowArmHash: string;
+  highArmHash: string;
+}
+
+export type SensitivityNotPerformedReason =
+  'APPLICATION_LAYER_NOT_RUN' | 'NO_BASELINE_RUNS' | 'NO_VARIABLE_FACTORS' | 'BATCH_CANCELLED';
+
+export interface SensitivityAnalysis {
+  method: 'one_at_a_time';
+  metric: 'delayed_or_non_compliant_rate';
+  performed: boolean;
+  complete: boolean;
+  cancelled: boolean;
+  reason: SensitivityNotPerformedReason | null;
+  commonSeedSequence: boolean;
+  seedBase: number;
+  seedSequence: number[];
+  runsPerArm: number;
+  runCapPerArm: number;
+  factorCap: number;
+  candidateFactorCount: number;
+  evaluatedFactorCount: number;
+  totalAdditionalRuns: number;
+  maximumAdditionalRuns: number;
+  capped: boolean;
+  effects: SensitivityEffect[];
+  disclaimer: string;
+}
+
 export interface SimulationAggregate {
   runCount: number;
   seedBase: number;
@@ -408,6 +452,7 @@ export interface SimulationAggregate {
   topDrivers: Array<{ key: string; meanContribution: number }>;
   incompleteRunCount: number;
   outlierRunIndices: number[];
+  sensitivity: SensitivityAnalysis;
   converged: boolean | null;
   cancelled: boolean;
   generatedAt: string;
@@ -415,12 +460,7 @@ export interface SimulationAggregate {
 }
 
 export type ClaimCategory =
-  | 'FACT'
-  | 'ANALYST_ASSUMPTION'
-  | 'TEMPLATE_DEFAULT'
-  | 'DERIVED'
-  | 'SIMULATED'
-  | 'LLM_NARRATIVE';
+  'FACT' | 'ANALYST_ASSUMPTION' | 'TEMPLATE_DEFAULT' | 'DERIVED' | 'SIMULATED' | 'LLM_NARRATIVE';
 
 export interface ReportClaim {
   id: Id;

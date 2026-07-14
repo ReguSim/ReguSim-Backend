@@ -20,6 +20,7 @@ import { ProjectsService } from '../projects/projects.service';
 import { ScenariosService } from '../scenarios/scenarios.service';
 import { runDiscreteEventSimulation } from '../simulation/engine';
 import { aggregateRuns } from '../simulation/monte-carlo';
+import { analyzeOneAtATimeSensitivity, notPerformedSensitivity } from '../simulation/sensitivity';
 import { SimulationBatchExecutor } from './simulation-batch.executor';
 import { stableHash } from './stable-hash';
 
@@ -272,7 +273,7 @@ export class SimulationsService {
             batch = this.updateBatch(batch, { completedRuns: run.runIndex + 1 });
             this.jobs.progress(
               batch.jobId,
-              batch.completedRuns / batch.runCount,
+              (batch.completedRuns / batch.runCount) * 0.8,
               `monte-carlo:${batch.completedRuns}/${batch.runCount}`,
             );
           },
@@ -280,9 +281,44 @@ export class SimulationsService {
       );
       const runs = this.listRuns(batch);
       const aggregate = aggregateRuns(batch.snapshot, runs, batch.seedBase);
-      aggregate.cancelled = execution.cancelled;
-      const completedAt = new Date().toISOString();
+      let sensitivityCancelled = false;
       if (execution.cancelled) {
+        aggregate.sensitivity = notPerformedSensitivity(batch.seedBase, 'BATCH_CANCELLED', {
+          cancelled: true,
+        });
+      } else {
+        this.jobs.progress(batch.jobId, 0.8, 'sensitivity:preparing');
+        const sensitivity = await analyzeOneAtATimeSensitivity(
+          batch.snapshot,
+          runs,
+          async (variant, runCount, seedBase) => {
+            const armRuns: SimulationRunResult[] = [];
+            const armExecution = await this.executor.execute(variant, runCount, seedBase, {
+              shouldCancel: () => this.jobs.isCancellationRequested(batch.jobId),
+              onRun: (run) => {
+                armRuns.push(run);
+              },
+            });
+            return { runs: armRuns, cancelled: armExecution.cancelled };
+          },
+          {
+            shouldCancel: () => this.jobs.isCancellationRequested(batch.jobId),
+            onProgress: (completedArms, totalArms) => {
+              this.jobs.progress(
+                batch.jobId,
+                0.8 + (completedArms / totalArms) * 0.2,
+                `sensitivity:${completedArms}/${totalArms}`,
+              );
+            },
+          },
+        );
+        aggregate.sensitivity = sensitivity.analysis;
+        sensitivityCancelled = sensitivity.cancelled;
+      }
+      const cancelled = execution.cancelled || sensitivityCancelled;
+      aggregate.cancelled = cancelled;
+      const completedAt = new Date().toISOString();
+      if (cancelled) {
         this.jobs.cancel(batch.jobId);
         batch = this.updateBatch(batch, {
           status: 'cancelled',
@@ -294,7 +330,10 @@ export class SimulationsService {
           objectType: 'simulation_batch',
           objectId: batch.id,
           after: this.toResponse(batch),
-          details: { completedRuns: batch.completedRuns },
+          details: {
+            completedRuns: batch.completedRuns,
+            sensitivityRuns: aggregate.sensitivity.totalAdditionalRuns,
+          },
         });
         return;
       }
@@ -309,7 +348,10 @@ export class SimulationsService {
         objectType: 'simulation_batch',
         objectId: batch.id,
         after: this.toResponse(batch),
-        details: { completedRuns: batch.completedRuns },
+        details: {
+          completedRuns: batch.completedRuns,
+          sensitivityRuns: aggregate.sensitivity.totalAdditionalRuns,
+        },
       });
     } catch (error) {
       const message = error instanceof Error ? error.message.slice(0, 1_000) : 'Simulasi gagal.';
@@ -370,8 +412,7 @@ export class SimulationsService {
     patch: Partial<
       Pick<
         PersistedSimulationBatch,
-        'status' | 'completedRuns' | 'aggregate' | 'completedAt' | 'failure'
-        | 'cancelRequested'
+        'status' | 'completedRuns' | 'aggregate' | 'completedAt' | 'failure' | 'cancelRequested'
       >
     >,
   ): PersistedSimulationBatch {
