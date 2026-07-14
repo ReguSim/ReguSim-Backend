@@ -1,0 +1,18 @@
+import { Module } from '@nestjs/common';
+import { APP_GUARD } from '@nestjs/core';
+import { LocalApiGuard } from './common/local-api.guard';
+import { RuntimeConfigService } from './config/runtime-config.service';
+import { SystemController } from './system/system.controller';
+
+@Module({
+  controllers: [SystemController],
+  providers: [
+    RuntimeConfigService,
+    {
+      provide: APP_GUARD,
+      useClass: LocalApiGuard,
+    },
+  ],
+  exports: [RuntimeConfigService],
+})
+export class AppModule {}
