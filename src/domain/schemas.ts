@@ -224,18 +224,28 @@ export const obligationUpdateSchema = z
   })
   .strict();
 
-export const assumptionSchema = z
-  .object({
-    scopeType: z.enum(['stakeholder', 'relationship', 'scenario', 'rule', 'event']),
-    scopeId: nonEmpty.max(200),
-    key: nonEmpty.max(200),
-    distribution: distributionSchema,
-    provenance: provenanceSchema.refine((value) => value.kind !== 'evidence', {
-      message: 'Assumption harus berprovenance analyst, template, atau derived.',
-    }),
-    status: z.enum(['active', 'superseded', 'rejected']).default('active'),
-  })
-  .strict();
+const assumptionFields = {
+  key: nonEmpty.max(200),
+  distribution: distributionSchema,
+  provenance: provenanceSchema.refine((value) => value.kind !== 'evidence', {
+    message: 'Assumption harus berprovenance analyst, template, atau derived.',
+  }),
+  status: z.enum(['active', 'superseded', 'rejected']).default('active'),
+};
+
+export const assumptionSchema = z.discriminatedUnion('scopeType', [
+  z.object({ scopeType: z.literal('stakeholder'), scopeId: id, ...assumptionFields }).strict(),
+  z.object({ scopeType: z.literal('relationship'), scopeId: id, ...assumptionFields }).strict(),
+  z.object({ scopeType: z.literal('scenario'), scopeId: id, ...assumptionFields }).strict(),
+  z.object({ scopeType: z.literal('event'), scopeId: id, ...assumptionFields }).strict(),
+  z
+    .object({
+      scopeType: z.literal('rule'),
+      scopeId: z.literal('regusim-baseline-v1'),
+      ...assumptionFields,
+    })
+    .strict(),
+]);
 
 export const scenarioEventSchema = z
   .object({
