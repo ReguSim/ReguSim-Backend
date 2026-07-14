@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isCanonicalScenarioParameterKey } from './factor-catalog';
 
 const nonEmpty = z.string().trim().min(1);
 const id = z.string().uuid();
@@ -53,7 +54,8 @@ export const distributionSchema = z.discriminatedUnion('type', [
     })
     .strict()
     .refine(
-      (value) => Math.abs(value.values.reduce((sum, entry) => sum + entry.probability, 0) - 1) < 1e-9,
+      (value) =>
+        Math.abs(value.values.reduce((sum, entry) => sum + entry.probability, 0) - 1) < 1e-9,
       { message: 'jumlah probability harus 1' },
     ),
 ]);
@@ -70,13 +72,9 @@ export const createProjectSchema = z
 
 export const updateProjectSchema = createProjectSchema.partial().strict();
 
-export const projectStatusSchema = z
-  .object({ status: z.enum(['active', 'archived']) })
-  .strict();
+export const projectStatusSchema = z.object({ status: z.enum(['active', 'archived']) }).strict();
 
-export const deleteProjectSchema = z
-  .object({ confirmProjectId: id })
-  .strict();
+export const deleteProjectSchema = z.object({ confirmProjectId: id }).strict();
 
 export const updateDocumentMetadataSchema = z
   .object({
@@ -156,7 +154,7 @@ export const stakeholderSchema = z
         z
           .object({
             key: nonEmpty.max(200),
-            distribution: distributionSchema,
+            distribution: distributionSchema.nullable(),
             provenance: provenanceSchema,
           })
           .strict(),
@@ -164,7 +162,20 @@ export const stakeholderSchema = z
       .default([]),
     provenance: provenanceSchema,
   })
-  .strict();
+  .strict()
+  .superRefine((value, context) => {
+    const seen = new Set<string>();
+    for (const [index, attribute] of value.attributes.entries()) {
+      if (seen.has(attribute.key)) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Attribute ${attribute.key} tidak boleh duplikat.`,
+          path: ['attributes', index, 'key'],
+        });
+      }
+      seen.add(attribute.key);
+    }
+  });
 
 export const relationshipSchema = z
   .object({
@@ -272,7 +283,9 @@ export const scenarioEventSchema = z
     targetStakeholderIds: z.array(id).default([]),
     targetObligationIds: z.array(id).default([]),
     severity: distributionSchema.default({ type: 'fixed', value: 0.5 }),
-    payload: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()])).default({}),
+    payload: z
+      .record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()]))
+      .default({}),
     provenance: provenanceSchema,
   })
   .strict();
@@ -289,7 +302,11 @@ export const upsertScenarioSchema = z
     assignmentIds: z.array(id).min(1),
     parameters: z.array(
       z
-        .object({ key: nonEmpty.max(200), distribution: distributionSchema, provenance: provenanceSchema })
+        .object({
+          key: nonEmpty.max(200),
+          distribution: distributionSchema,
+          provenance: provenanceSchema,
+        })
         .strict(),
     ),
     events: z.array(scenarioEventSchema).max(1_000),
@@ -298,7 +315,38 @@ export const upsertScenarioSchema = z
     runCount: z.number().int().min(1).max(1_000),
     author: nonEmpty.max(300),
   })
-  .strict();
+  .strict()
+  .superRefine((value, context) => {
+    const parameterKeys = new Set<string>();
+    for (const [index, parameter] of value.parameters.entries()) {
+      if (!isCanonicalScenarioParameterKey(parameter.key)) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Parameter ${parameter.key} tidak digunakan oleh engine.`,
+          path: ['parameters', index, 'key'],
+        });
+      }
+      if (parameterKeys.has(parameter.key)) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Parameter ${parameter.key} tidak boleh duplikat.`,
+          path: ['parameters', index, 'key'],
+        });
+      }
+      parameterKeys.add(parameter.key);
+    }
+    const eventIds = new Set<string>();
+    for (const [index, event] of value.events.entries()) {
+      if (event.id && eventIds.has(event.id)) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Event ${event.id} tidak boleh duplikat.`,
+          path: ['events', index, 'id'],
+        });
+      }
+      if (event.id) eventIds.add(event.id);
+    }
+  });
 
 export const runSimulationSchema = z
   .object({

@@ -54,7 +54,9 @@ export function runDiscreteEventSimulation(
   const random = new SeededRandom(options.seed);
   const queue = new StablePriorityQueue<ScenarioEvent>((left, right) => {
     const dayDifference = left.atDay - right.atDay;
-    return dayDifference === 0 ? eventPriority(left.type) - eventPriority(right.type) : dayDifference;
+    return dayDifference === 0
+      ? eventPriority(left.type) - eventPriority(right.type)
+      : dayDifference;
   });
   const events = withBaselineEvents(snapshot);
   for (const event of events) {
@@ -64,11 +66,11 @@ export function runDiscreteEventSimulation(
   const stateByAssignment = new Map(
     snapshot.assignments.map((assignment) => [assignment.id, assignment.initialState]),
   );
-  const scenarioSample = sampleScenarioParameters(snapshot.scenario, random);
+  const scenarioSample = sampleScenarioParameters(snapshot.scenario, random, snapshot.assumptions);
   const stakeholderSamples = new Map(
     snapshot.stakeholders.map((stakeholder) => [
       stakeholder.id,
-      sampleStakeholderAttributes(stakeholder, random),
+      sampleStakeholderAttributes(stakeholder, random, snapshot.assumptions),
     ]),
   );
   const sampledInputs = new Map<Id, SampledInputs>();
@@ -127,10 +129,12 @@ export function runDiscreteEventSimulation(
         snapshot.ruleSet,
       );
       const adjustedFactors = applyEventEffect(factors, event.type, severity, snapshot);
-      const prerequisitesMet = assignment.mandatoryPrerequisiteAssignmentIds.every((prerequisiteId) => {
-        const state = stateByAssignment.get(prerequisiteId);
-        return state === 'compliant' || state === 'exempt';
-      });
+      const prerequisitesMet = assignment.mandatoryPrerequisiteAssignmentIds.every(
+        (prerequisiteId) => {
+          const state = stateByAssignment.get(prerequisiteId);
+          return state === 'compliant' || state === 'exempt';
+        },
+      );
       const decision = decideTransition(
         before,
         assignment,
@@ -166,10 +170,22 @@ export function runDiscreteEventSimulation(
         sampledValue: decision.sampledValue,
         seed: options.seed,
         reasonCode: decision.reasonCode,
-        evidenceIds: [...new Set([...assignment.provenance.evidenceIds, ...event.provenance.evidenceIds])],
+        evidenceIds: [
+          ...new Set([...assignment.provenance.evidenceIds, ...event.provenance.evidenceIds]),
+        ],
         assumptionIds: [
           ...inputs.assumptionIds,
-          ...(event.provenance.kind === 'evidence' ? [] : [`event:${event.id}`]),
+          ...(event.provenance.kind === 'evidence'
+            ? []
+            : [
+                snapshot.assumptions?.find(
+                  (entry) =>
+                    entry.status === 'active' &&
+                    entry.scopeType === 'event' &&
+                    entry.scopeId === event.id &&
+                    entry.key === 'severity',
+                )?.id ?? `event:${event.id}:severity`,
+              ]),
         ],
       });
     }

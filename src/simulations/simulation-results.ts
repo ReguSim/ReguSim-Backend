@@ -41,7 +41,12 @@ export function buildSimulationResults(
   const obligations = buildObligationResults(snapshot, orderedRuns, aggregate.assignments);
   const summaries = orderedRuns.map(summarizeRun);
   const outlierIndices = new Set(aggregate.outlierRunIndices);
-  const reactions = buildReactions(snapshot, obligations, aggregate.runCount, aggregate.bottlenecks);
+  const reactions = buildReactions(
+    snapshot,
+    obligations,
+    aggregate.runCount,
+    aggregate.bottlenecks,
+  );
   return {
     ...structuredClone(batch),
     aggregate,
@@ -161,8 +166,7 @@ function buildReactions(
       .slice(0, 3)
       .map((entry) => `${entry.key} (${formatPercent(entry.frequency)} run)`);
     const highestRisk = [...relevant].sort(
-      (left, right) =>
-        right.delayedOrNonCompliantFrequency - left.delayedOrNonCompliantFrequency,
+      (left, right) => right.delayedOrNonCompliantFrequency - left.delayedOrNonCompliantFrequency,
     )[0];
     const reasoning = [
       `Risiko modeled delayed/non-compliant: ${formatPercent(modeledRisk)}.`,
@@ -194,18 +198,12 @@ function buildReactions(
 
 function snapshotAssumptions(snapshot: SimulationSnapshot): SimulationAssumptionResponse[] {
   const assumptions = new Map<string, SimulationAssumptionResponse>();
-  for (const entry of snapshot.assumptions ?? []) {
-    assumptions.set(scopeKey(entry.scopeType, entry.scopeId, entry.key), {
-      id: entry.id,
-      scopeType: entry.scopeType,
-      scopeId: entry.scopeId,
-      key: entry.key,
-      distribution: structuredClone(entry.distribution),
-      provenance: structuredClone(entry.provenance),
-      status: entry.status,
-      source: 'register_snapshot',
-    });
-  }
+  const registered = new Map(
+    (snapshot.assumptions ?? []).map((entry) => [
+      scopeKey(entry.scopeType, entry.scopeId, entry.key),
+      entry,
+    ]),
+  );
   for (const parameter of snapshot.scenario.parameters) {
     recordSnapshotAssumption(
       assumptions,
@@ -215,10 +213,12 @@ function snapshotAssumptions(snapshot: SimulationSnapshot): SimulationAssumption
       parameter.distribution,
       parameter.provenance,
       'scenario_snapshot',
+      registered,
     );
   }
   for (const stakeholder of snapshot.stakeholders) {
     for (const attribute of stakeholder.attributes) {
+      if (attribute.distribution === null) continue;
       recordSnapshotAssumption(
         assumptions,
         'stakeholder',
@@ -227,6 +227,7 @@ function snapshotAssumptions(snapshot: SimulationSnapshot): SimulationAssumption
         attribute.distribution,
         attribute.provenance,
         'stakeholder_snapshot',
+        registered,
       );
     }
   }
@@ -239,6 +240,7 @@ function snapshotAssumptions(snapshot: SimulationSnapshot): SimulationAssumption
       relationship.strength,
       relationship.provenance,
       'relationship_snapshot',
+      registered,
     );
   }
   for (const event of snapshot.scenario.events) {
@@ -250,6 +252,7 @@ function snapshotAssumptions(snapshot: SimulationSnapshot): SimulationAssumption
       event.severity,
       event.provenance,
       'event_snapshot',
+      registered,
     );
   }
   return [...assumptions.values()].sort(
@@ -268,12 +271,13 @@ function recordSnapshotAssumption(
   distribution: Distribution,
   provenance: Provenance,
   source: SimulationAssumptionResponse['source'],
+  registered: Map<string, NonNullable<SimulationSnapshot['assumptions']>[number]>,
 ): void {
   if (provenance.kind === 'evidence') return;
   const identity = scopeKey(scopeType, scopeId, key);
-  if (target.has(identity)) return;
+  const registerEntry = registered.get(identity);
   target.set(identity, {
-    id: `${scopeType}:${scopeId}:${key}`,
+    id: registerEntry?.id ?? `${scopeType}:${scopeId}:${key}`,
     scopeType,
     scopeId,
     key,
@@ -291,9 +295,8 @@ function summarizeRun(run: SimulationRunResult): SimulationRunSummaryResponse {
     seed: run.seed,
     delayedCount: states.filter((state) => state === 'delayed').length,
     nonCompliantCount: states.filter((state) => state === 'non_compliant').length,
-    compliantOrExemptCount: states.filter(
-      (state) => state === 'compliant' || state === 'exempt',
-    ).length,
+    compliantOrExemptCount: states.filter((state) => state === 'compliant' || state === 'exempt')
+      .length,
     transitionCount: run.transitions.length,
     eventCount: run.events.length,
     processedEventCount: run.processedEventCount,
@@ -314,10 +317,7 @@ function overallStateDistribution(
   ) as Record<ObligationState, number>;
 }
 
-function buildLimitations(
-  batch: SimulationBatchResponse,
-  snapshot: SimulationSnapshot,
-): string[] {
+function buildLimitations(batch: SimulationBatchResponse, snapshot: SimulationSnapshot): string[] {
   const aggregate = batch.aggregate!;
   const limitations = [
     'Hasil adalah scenario exploration di dalam model, bukan causal prediction atau representasi perilaku masyarakat nyata.',
@@ -342,7 +342,9 @@ function buildLimitations(
     limitations.push('Batch gagal; hasil parsial tidak boleh dipakai sebagai kesimpulan final.');
   }
   if (!aggregate.sensitivity.complete) {
-    limitations.push('Sensitivity analysis tidak selesai; ranking driver tidak boleh dianggap stabil.');
+    limitations.push(
+      'Sensitivity analysis tidak selesai; ranking driver tidak boleh dianggap stabil.',
+    );
   }
   return limitations;
 }
@@ -357,9 +359,7 @@ function stanceFor(
   return 'neutral';
 }
 
-function likelyActionsFor(
-  stance: SimulationStakeholderReactionResponse['stance'],
-): string[] {
+function likelyActionsFor(stance: SimulationStakeholderReactionResponse['stance']): string[] {
   const actions: Record<SimulationStakeholderReactionResponse['stance'], string[]> = {
     supportive: ['melanjutkan persiapan implementasi', 'memantau pemenuhan obligation'],
     neutral: ['melakukan asesmen lanjutan', 'menunggu kejelasan operasional'],
@@ -377,7 +377,7 @@ function stakeholderInfluence(stakeholder: Stakeholder): number | null {
   const attribute = stakeholder.attributes.find(
     (entry) => entry.key === 'influence' || entry.key === 'institutional_influence',
   );
-  return attribute ? distributionMean(attribute.distribution) : null;
+  return attribute?.distribution ? distributionMean(attribute.distribution) : null;
 }
 
 function distributionMean(distribution: Distribution): number {
@@ -386,10 +386,7 @@ function distributionMean(distribution: Distribution): number {
   if (distribution.type === 'triangular') {
     return (distribution.min + distribution.mode + distribution.max) / 3;
   }
-  return distribution.values.reduce(
-    (sum, entry) => sum + entry.value * entry.probability,
-    0,
-  );
+  return distribution.values.reduce((sum, entry) => sum + entry.value * entry.probability, 0);
 }
 
 function targets(ids: string[], id: string): boolean {

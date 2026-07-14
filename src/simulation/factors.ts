@@ -1,5 +1,12 @@
 import { clamp01, sampleDistribution } from '../domain/distribution';
-import type { FactorSnapshot, RuleSet, Scenario, Stakeholder, StakeholderAttribute } from '../domain/model';
+import type {
+  AssumptionEntry,
+  FactorSnapshot,
+  RuleSet,
+  Scenario,
+  Stakeholder,
+  StakeholderAttribute,
+} from '../domain/model';
 import type { SeededRandom } from './seeded-random';
 
 export interface SampledInputs {
@@ -21,13 +28,14 @@ export interface SampledStakeholderAttributes {
 export function sampleScenarioParameters(
   scenario: Scenario,
   random: SeededRandom,
+  assumptions: AssumptionEntry[] = [],
 ): SampledScenarioParameters {
   const parameters: Record<string, number> = {};
   const assumptionIds: string[] = [];
   for (const parameter of scenario.parameters) {
     parameters[parameter.key] = sampleDistribution(parameter.distribution, random);
     if (parameter.provenance.kind !== 'evidence') {
-      assumptionIds.push(`scenario:${scenario.id}:${parameter.key}`);
+      assumptionIds.push(assumptionId(assumptions, 'scenario', scenario.id, parameter.key));
     }
   }
   return { parameters, assumptionIds };
@@ -36,13 +44,19 @@ export function sampleScenarioParameters(
 export function sampleStakeholderAttributes(
   stakeholder: Stakeholder,
   random: SeededRandom,
+  assumptions: AssumptionEntry[] = [],
 ): SampledStakeholderAttributes {
   const attributes: Record<string, number> = {};
   const assumptionIds: string[] = [];
 
   for (const attribute of stakeholder.attributes) {
+    if (attribute.distribution === null) continue;
     attributes[attribute.key] = sampleDistribution(attribute.distribution, random);
-    recordAssumption(assumptionIds, `stakeholder:${stakeholder.id}:${attribute.key}`, attribute);
+    recordAssumption(
+      assumptionIds,
+      assumptionId(assumptions, 'stakeholder', stakeholder.id, attribute.key),
+      attribute,
+    );
   }
   return { attributes, assumptionIds };
 }
@@ -101,24 +115,22 @@ export function calculateFactors(
   const timelinePressure = clamp01(
     parameter('timeline_pressure') + (eventDay / Math.max(1, horizonDays)) * 0.45,
   );
-  const operationalDisruption = clamp01(
-    attribute('operational_disruption') + eventSeverity * 0.2,
-  );
+  const operationalDisruption = clamp01(attribute('operational_disruption') + eventSeverity * 0.2);
 
   return recalculateDerived(
     {
-    legalExposure,
-    enforcementIntensity,
-    sanctionSeverity,
-    incentiveAlignment,
-    peerPressure,
-    regulatoryClarity,
-    complianceCost,
-    readiness,
-    dependencyGap,
-    uncertainty,
-    timelinePressure,
-    operationalDisruption,
+      legalExposure,
+      enforcementIntensity,
+      sanctionSeverity,
+      incentiveAlignment,
+      peerPressure,
+      regulatoryClarity,
+      complianceCost,
+      readiness,
+      dependencyGap,
+      uncertainty,
+      timelinePressure,
+      operationalDisruption,
       compliancePressure: 0,
       implementationFriction: 0,
       netFeasibility: 0,
@@ -127,10 +139,7 @@ export function calculateFactors(
   );
 }
 
-export function recalculateDerived(
-  factors: FactorSnapshot,
-  ruleSet: RuleSet,
-): FactorSnapshot {
+export function recalculateDerived(factors: FactorSnapshot, ruleSet: RuleSet): FactorSnapshot {
   const pressure = ruleSet.weights.pressure;
   const friction = ruleSet.weights.friction;
   const compliancePressure = clamp01(
@@ -157,12 +166,25 @@ export function recalculateDerived(
   };
 }
 
-function recordAssumption(
-  target: string[],
-  id: string,
-  attribute: StakeholderAttribute,
-): void {
+function recordAssumption(target: string[], id: string, attribute: StakeholderAttribute): void {
   if (attribute.provenance.kind !== 'evidence') {
     target.push(id);
   }
+}
+
+function assumptionId(
+  assumptions: AssumptionEntry[],
+  scopeType: AssumptionEntry['scopeType'],
+  scopeId: string,
+  key: string,
+): string {
+  return (
+    assumptions.find(
+      (entry) =>
+        entry.status === 'active' &&
+        entry.scopeType === scopeType &&
+        entry.scopeId === scopeId &&
+        entry.key === key,
+    )?.id ?? `${scopeType}:${scopeId}:${key}`
+  );
 }

@@ -20,7 +20,7 @@ import type { upsertScenarioSchema } from '../domain/schemas';
 import { AuditService } from '../persistence/audit.service';
 import { DatabaseManagerService } from '../persistence/database-manager.service';
 import { EvidenceStateService } from '../persistence/evidence-state.service';
-import { json, readJsonRow, readJsonRows } from '../persistence/json-store';
+import { json, readJsonRow, readJsonRows, transaction } from '../persistence/json-store';
 import { ProjectsService } from '../projects/projects.service';
 import { type ScenarioValidationContext, validateScenario } from './scenario-validation';
 
@@ -80,30 +80,33 @@ export class ScenariosService {
     const validation = validateScenario(scenario, this.validationContext(projectId));
     scenario.status = validation.valid ? 'ready' : 'draft';
 
-    if (latest && latest.status !== 'frozen') {
-      database
-        .prepare(
-          `UPDATE scenarios SET status = ?, data_json = ?, updated_at = ?
-           WHERE project_id = ? AND id = ? AND version = ?`,
-        )
-        .run(scenario.status, json(scenario), now, projectId, scenarioId, version);
-    } else {
-      database
-        .prepare(
-          `INSERT INTO scenarios(row_id, id, project_id, version, status, data_json, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .run(
-          randomUUID(),
-          scenario.id,
-          projectId,
-          scenario.version,
-          scenario.status,
-          json(scenario),
-          scenario.createdAt,
-          scenario.updatedAt,
-        );
-    }
+    transaction(database, () => {
+      if (latest && latest.status !== 'frozen') {
+        database
+          .prepare(
+            `UPDATE scenarios SET status = ?, data_json = ?, updated_at = ?
+             WHERE project_id = ? AND id = ? AND version = ?`,
+          )
+          .run(scenario.status, json(scenario), now, projectId, scenarioId, version);
+      } else {
+        database
+          .prepare(
+            `INSERT INTO scenarios(row_id, id, project_id, version, status, data_json, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            randomUUID(),
+            scenario.id,
+            projectId,
+            scenario.version,
+            scenario.status,
+            json(scenario),
+            scenario.createdAt,
+            scenario.updatedAt,
+          );
+      }
+      this.syncScenarioAssumptions(scenario, latest);
+    });
     this.audit.append(projectId, {
       action:
         latest && latest.status !== 'frozen' ? 'scenario.updated' : 'scenario.version_created',
@@ -238,40 +241,40 @@ export class ScenariosService {
       'documents',
       scenario.selectedDocumentIds,
     );
+    const stakeholders = this.selected<Stakeholder>(
+      scenario.projectId,
+      'stakeholders',
+      scenario.stakeholderIds,
+    );
+    const obligations = this.selected<Obligation>(
+      scenario.projectId,
+      'obligations',
+      scenario.obligationIds,
+    );
+    const assignments = this.selected<StakeholderObligation>(
+      scenario.projectId,
+      'stakeholder_obligations',
+      scenario.assignmentIds,
+    );
+    const relationships = readJsonRows<Relationship>(
+      database,
+      `SELECT data_json FROM relationships
+       WHERE project_id = ?
+         AND source_stakeholder_id IN (${placeholders(scenario.stakeholderIds.length)})
+         AND target_stakeholder_id IN (${placeholders(scenario.stakeholderIds.length)})
+       ORDER BY created_at`,
+      scenario.projectId,
+      ...scenario.stakeholderIds,
+      ...scenario.stakeholderIds,
+    );
+    const assumptions = this.canonicalSnapshotAssumptions(scenario, stakeholders, relationships);
     return {
       scenario: structuredClone(scenario),
-      stakeholders: this.selected<Stakeholder>(
-        scenario.projectId,
-        'stakeholders',
-        scenario.stakeholderIds,
-      ),
-      obligations: this.selected<Obligation>(
-        scenario.projectId,
-        'obligations',
-        scenario.obligationIds,
-      ),
-      assignments: this.selected<StakeholderObligation>(
-        scenario.projectId,
-        'stakeholder_obligations',
-        scenario.assignmentIds,
-      ),
-      relationships: readJsonRows<Relationship>(
-        database,
-        `SELECT data_json FROM relationships
-         WHERE project_id = ?
-           AND source_stakeholder_id IN (${placeholders(scenario.stakeholderIds.length)})
-           AND target_stakeholder_id IN (${placeholders(scenario.stakeholderIds.length)})
-         ORDER BY created_at`,
-        scenario.projectId,
-        ...scenario.stakeholderIds,
-        ...scenario.stakeholderIds,
-      ),
-      assumptions: readJsonRows<AssumptionEntry>(
-        database,
-        `SELECT data_json FROM assumptions
-         WHERE project_id = ? AND status = 'active' ORDER BY created_at, id`,
-        scenario.projectId,
-      ),
+      stakeholders,
+      obligations,
+      assignments,
+      relationships,
+      assumptions,
       ruleSet: structuredClone(DEFAULT_RULE_SET),
       documentHashes: documents.map((document) => document.sha256).sort(),
       evidenceSnapshotVersion: evidence.version,
@@ -283,6 +286,215 @@ export class ScenariosService {
       locale: 'id-ID',
       timezone: 'Asia/Jakarta',
     };
+  }
+
+  private syncScenarioAssumptions(scenario: Scenario, previous: Scenario | null): void {
+    const database = this.databases.get(scenario.projectId);
+    const now = scenario.updatedAt;
+    const parameterKeys = new Set(scenario.parameters.map(({ key }) => key));
+    for (const parameter of scenario.parameters) {
+      this.syncAssumption(
+        scenario.projectId,
+        'scenario',
+        scenario.id,
+        parameter.key,
+        parameter.distribution,
+        parameter.provenance,
+        now,
+      );
+    }
+    this.supersedeMissing(scenario.projectId, 'scenario', scenario.id, parameterKeys, now);
+
+    const currentEventIds = new Set(scenario.events.map(({ id }) => id));
+    for (const event of scenario.events) {
+      this.syncAssumption(
+        scenario.projectId,
+        'event',
+        event.id,
+        'severity',
+        event.severity,
+        event.provenance,
+        now,
+      );
+    }
+    for (const event of previous?.events ?? []) {
+      if (!currentEventIds.has(event.id)) {
+        this.supersedeMissing(scenario.projectId, 'event', event.id, new Set(), now);
+      }
+    }
+
+    // Force the query now so a corrupted legacy register fails this transaction.
+    const active = readJsonRows<AssumptionEntry>(
+      database,
+      `SELECT data_json FROM assumptions
+       WHERE project_id = ? AND status = 'active' ORDER BY created_at, id`,
+      scenario.projectId,
+    );
+    assertUniqueAssumptions(active);
+  }
+
+  private syncAssumption(
+    projectId: string,
+    scopeType: AssumptionEntry['scopeType'],
+    scopeId: string,
+    key: string,
+    distribution: AssumptionEntry['distribution'],
+    provenance: AssumptionEntry['provenance'],
+    now: string,
+  ): void {
+    const database = this.databases.get(projectId);
+    const rows = readJsonRows<AssumptionEntry>(
+      database,
+      `SELECT data_json FROM assumptions
+       WHERE project_id = ? AND scope_type = ? AND scope_id = ? AND status = 'active'
+         AND json_extract(data_json, '$.key') = ?`,
+      projectId,
+      scopeType,
+      scopeId,
+      key,
+    );
+    if (rows.length > 1) throw assumptionRegisterInvalid(scopeType, scopeId, key);
+    const existing = rows[0];
+    if (provenance.kind === 'evidence') {
+      if (existing) this.supersede(database, existing, now);
+      return;
+    }
+    if (existing) {
+      const updated: AssumptionEntry = {
+        ...existing,
+        distribution: structuredClone(distribution),
+        provenance: structuredClone(provenance),
+        updatedAt: now,
+      };
+      database
+        .prepare('UPDATE assumptions SET data_json = ?, updated_at = ? WHERE id = ?')
+        .run(json(updated), now, existing.id);
+      return;
+    }
+    const created: AssumptionEntry = {
+      id: randomUUID(),
+      projectId,
+      scopeType,
+      scopeId,
+      key,
+      distribution: structuredClone(distribution),
+      provenance: structuredClone(provenance),
+      status: 'active',
+      createdAt: now,
+      updatedAt: now,
+    };
+    database
+      .prepare(
+        `INSERT INTO assumptions(
+          id, project_id, scope_type, scope_id, status, data_json, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, 'active', ?, ?, ?)`,
+      )
+      .run(created.id, projectId, scopeType, scopeId, json(created), now, now);
+  }
+
+  private supersedeMissing(
+    projectId: string,
+    scopeType: AssumptionEntry['scopeType'],
+    scopeId: string,
+    retainedKeys: Set<string>,
+    now: string,
+  ): void {
+    const database = this.databases.get(projectId);
+    const active = readJsonRows<AssumptionEntry>(
+      database,
+      `SELECT data_json FROM assumptions
+       WHERE project_id = ? AND scope_type = ? AND scope_id = ? AND status = 'active'`,
+      projectId,
+      scopeType,
+      scopeId,
+    );
+    for (const assumption of active) {
+      if (!retainedKeys.has(assumption.key)) this.supersede(database, assumption, now);
+    }
+  }
+
+  private supersede(
+    database: ReturnType<DatabaseManagerService['get']>,
+    assumption: AssumptionEntry,
+    now: string,
+  ): void {
+    const superseded: AssumptionEntry = { ...assumption, status: 'superseded', updatedAt: now };
+    database
+      .prepare('UPDATE assumptions SET status = ?, data_json = ?, updated_at = ? WHERE id = ?')
+      .run('superseded', json(superseded), now, assumption.id);
+  }
+
+  private canonicalSnapshotAssumptions(
+    scenario: Scenario,
+    stakeholders: Stakeholder[],
+    relationships: Relationship[],
+  ): AssumptionEntry[] {
+    const allActive = readJsonRows<AssumptionEntry>(
+      this.databases.get(scenario.projectId),
+      `SELECT data_json FROM assumptions
+       WHERE project_id = ? AND status = 'active' ORDER BY created_at, id`,
+      scenario.projectId,
+    );
+    assertUniqueAssumptions(allActive);
+    const sourceInputs = new Map<
+      string,
+      { distribution: AssumptionEntry['distribution']; provenance: AssumptionEntry['provenance'] }
+    >();
+    for (const parameter of scenario.parameters) {
+      sourceInputs.set(assumptionKey('scenario', scenario.id, parameter.key), parameter);
+    }
+    for (const stakeholder of stakeholders) {
+      for (const attribute of stakeholder.attributes) {
+        if (attribute.distribution !== null) {
+          sourceInputs.set(
+            assumptionKey('stakeholder', stakeholder.id, attribute.key),
+            attribute as {
+              distribution: AssumptionEntry['distribution'];
+              provenance: AssumptionEntry['provenance'];
+            },
+          );
+        }
+      }
+    }
+    for (const relationship of relationships) {
+      sourceInputs.set(assumptionKey('relationship', relationship.id, 'strength'), {
+        distribution: relationship.strength,
+        provenance: relationship.provenance,
+      });
+    }
+    for (const event of scenario.events) {
+      sourceInputs.set(assumptionKey('event', event.id, 'severity'), {
+        distribution: event.severity,
+        provenance: event.provenance,
+      });
+    }
+
+    const inScope = new Set<string>([
+      assumptionScope('scenario', scenario.id),
+      ...stakeholders.map(({ id }) => assumptionScope('stakeholder', id)),
+      ...relationships.map(({ id }) => assumptionScope('relationship', id)),
+      ...scenario.events.map(({ id }) => assumptionScope('event', id)),
+    ]);
+    const selected: AssumptionEntry[] = [];
+    for (const assumption of allActive) {
+      if (assumption.scopeType === 'rule') {
+        throw assumptionRegisterInvalid(assumption.scopeType, assumption.scopeId, assumption.key);
+      }
+      if (!inScope.has(assumptionScope(assumption.scopeType, assumption.scopeId))) continue;
+      const source = sourceInputs.get(
+        assumptionKey(assumption.scopeType, assumption.scopeId, assumption.key),
+      );
+      if (
+        !source ||
+        source.provenance.kind === 'evidence' ||
+        JSON.stringify(source.distribution) !== JSON.stringify(assumption.distribution) ||
+        JSON.stringify(source.provenance) !== JSON.stringify(assumption.provenance)
+      ) {
+        throw assumptionRegisterInvalid(assumption.scopeType, assumption.scopeId, assumption.key);
+      }
+      selected.push(structuredClone(assumption));
+    }
+    return selected;
   }
 
   private validationContext(projectId: string): ScenarioValidationContext {
@@ -355,4 +567,34 @@ export class ScenariosService {
 
 function placeholders(count: number): string {
   return Array.from({ length: count }, () => '?').join(', ');
+}
+
+function assumptionScope(scopeType: string, scopeId: string): string {
+  return `${scopeType}:${scopeId}`;
+}
+
+function assumptionKey(scopeType: string, scopeId: string, key: string): string {
+  return `${assumptionScope(scopeType, scopeId)}:${key}`;
+}
+
+function assertUniqueAssumptions(assumptions: AssumptionEntry[]): void {
+  const identities = new Set<string>();
+  for (const assumption of assumptions) {
+    const identity = assumptionKey(assumption.scopeType, assumption.scopeId, assumption.key);
+    if (identities.has(identity)) {
+      throw assumptionRegisterInvalid(assumption.scopeType, assumption.scopeId, assumption.key);
+    }
+    identities.add(identity);
+  }
+}
+
+function assumptionRegisterInvalid(
+  scopeType: string,
+  scopeId: string,
+  key: string,
+): UnprocessableEntityException {
+  return new UnprocessableEntityException({
+    code: 'ASSUMPTION_REGISTER_INVALID',
+    message: `Assumption ${scopeType}/${scopeId}/${key} tidak identik dengan satu input snapshot kanonis.`,
+  });
 }

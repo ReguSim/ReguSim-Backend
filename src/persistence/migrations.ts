@@ -276,6 +276,20 @@ export const MIGRATIONS: Migration[] = [
         ON evidence_snapshot_invalidations(project_id, created_at);
     `,
   },
+  {
+    version: 3,
+    name: 'unique_active_assumption_identity',
+    sql: `
+      CREATE UNIQUE INDEX idx_assumptions_active_identity
+        ON assumptions(
+          project_id,
+          scope_type,
+          scope_id,
+          json_extract(data_json, '$.key')
+        )
+        WHERE status = 'active';
+    `,
+  },
 ];
 
 export const CURRENT_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

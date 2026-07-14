@@ -165,7 +165,11 @@ describe('B2G MVP local API', () => {
         `/projects/${projectId}/compiler-candidates/${workspace.compilerCandidates[0]!.id}`,
       ),
     )
-      .send({ reviewStatus: 'accepted', reviewerNote: 'Diverifikasi pada fixture sintetis.' })
+      .send({
+        reviewStatus: 'accepted',
+        reviewerNote: 'Diverifikasi dan diperjelas pada fixture sintetis.',
+        action: 'menyampaikan laporan insiden material terverifikasi',
+      })
       .expect(200);
 
     const retrievalResponse = await authenticated(
@@ -195,6 +199,24 @@ describe('B2G MVP local API', () => {
     const obligation = workspace.obligations[0]!;
     const assignment = workspace.assignments[0]!;
     expect(regulated.name).toBe('Penyelenggara');
+    expect(regulated.provenance).toMatchObject({
+      kind: 'analyst',
+      evidenceIds: [expect.any(String)],
+    });
+    expect(obligation.provenance.kind).toBe('analyst');
+    expect(regulated.attributes.map(({ key }) => key)).toEqual(
+      expect.arrayContaining([
+        'legal_exposure',
+        'compliance_cost',
+        'dependency_gap',
+        'uncertainty',
+        'operational_disruption',
+        'sanction_exposure',
+        'incentive_alignment',
+        'influence',
+      ]),
+    );
+    expect(regulated.attributes.every(({ distribution }) => distribution === null)).toBe(true);
 
     const updatedStakeholder = await authenticated(
       request(app.getHttpServer()).put(`/projects/${projectId}/stakeholders/${regulated.id}`),
@@ -276,7 +298,7 @@ describe('B2G MVP local API', () => {
       .send({
         scopeType: 'stakeholder',
         scopeId: regulated.id,
-        key: 'readiness_validation_range',
+        key: 'uncertainty',
         distribution: { type: 'triangular', min: 0.55, mode: 0.7, max: 0.8 },
         provenance: analystProvenance('Belum dikalibrasi; wajib domain review.'),
         status: 'active',
@@ -364,9 +386,25 @@ describe('B2G MVP local API', () => {
     const traceResponse = await authenticated(
       request(app.getHttpServer()).get(`/simulations/${started.id}/traces?runIndex=0`),
     ).expect(200);
-    expect(responseData<{ seed: number; manifestHash: string }>(traceResponse).manifestHash).toMatch(
-      /^[a-f0-9]{64}$/,
-    );
+    const trace = responseData<{
+      seed: number;
+      manifestHash: string;
+      transitions: Array<{
+        factors: { uncertainty: number };
+        assumptionIds: string[];
+      }>;
+    }>(traceResponse);
+    expect(trace.manifestHash).toMatch(/^[a-f0-9]{64}$/);
+    expect(
+      trace.transitions.some(
+        ({ factors }) => factors.uncertainty >= 0.55 && factors.uncertainty <= 0.8,
+      ),
+    ).toBe(true);
+    expect(
+      trace.transitions.some(({ assumptionIds }) =>
+        assumptionIds.includes(responseData<AssumptionEntry>(assumptionResponse).id),
+      ),
+    ).toBe(true);
 
     const resultsResponse = await authenticated(
       request(app.getHttpServer()).get(`/simulations/${started.id}/results`),
@@ -374,13 +412,25 @@ describe('B2G MVP local API', () => {
     const results = responseData<SimulationResultsResponse>(resultsResponse);
     expect(results.timeline).toHaveLength(2);
     expect(results.obligations).toHaveLength(1);
-    expect(results.reactions.find(({ stakeholderId }) => stakeholderId === regulated.id)).toMatchObject({
+    expect(
+      results.reactions.find(({ stakeholderId }) => stakeholderId === regulated.id),
+    ).toMatchObject({
       stakeholderName: 'Penyelenggara',
     });
     expect(results.drivers.sensitivity.commonSeedSequence).toBe(true);
     expect(results.drivers.sensitivity.totalAdditionalRuns).toBeLessThanOrEqual(
       results.drivers.sensitivity.maximumAdditionalRuns,
     );
+    expect(
+      results.assumptions.find(
+        ({ scopeType, scopeId, key }) =>
+          scopeType === 'stakeholder' && scopeId === regulated.id && key === 'uncertainty',
+      ),
+    ).toMatchObject({
+      id: responseData<AssumptionEntry>(assumptionResponse).id,
+      distribution: { type: 'triangular', min: 0.55, mode: 0.7, max: 0.8 },
+      source: 'stakeholder_snapshot',
+    });
     for (const outlier of results.traces.outlierRuns) {
       expect(results.traces.runs).toContainEqual(outlier);
       expect(Number.isSafeInteger(outlier.seed)).toBe(true);
@@ -406,9 +456,7 @@ describe('B2G MVP local API', () => {
     const exported = responseData<ExportArtifactResponse[]>(exportedResponse);
     expect(exported.map(({ kind }) => kind).sort()).toEqual(['markdown', 'pdf']);
     for (const artifact of exported) {
-      const download = await authenticated(
-        request(app.getHttpServer()).get(artifact.downloadPath),
-      )
+      const download = await authenticated(request(app.getHttpServer()).get(artifact.downloadPath))
         .buffer(true)
         .parse((response, callback) => {
           const chunks: Buffer[] = [];
@@ -425,15 +473,11 @@ describe('B2G MVP local API', () => {
     }
 
     const initialChatResponse = await authenticated(
-      request(app.getHttpServer()).get(
-        `/simulations/${started.id}/entities/${regulated.id}/chat`,
-      ),
+      request(app.getHttpServer()).get(`/simulations/${started.id}/entities/${regulated.id}/chat`),
     ).expect(200);
     expect(responseData<ChatResponse>(initialChatResponse).messages).toEqual([]);
     const chatResponse = await authenticated(
-      request(app.getHttpServer()).post(
-        `/simulations/${started.id}/entities/${regulated.id}/chat`,
-      ),
+      request(app.getHttpServer()).post(`/simulations/${started.id}/entities/${regulated.id}/chat`),
     )
       .send({ message: 'Mengapa kesiapan pelaporan insiden masih berisiko?' })
       .expect(201);
@@ -496,9 +540,7 @@ describe('B2G MVP local API', () => {
       .send({ status: 'archived' })
       .expect(201);
     expect(responseData<ProjectSummary>(archivedResponse).status).toBe('archived');
-    await authenticated(
-      request(app.getHttpServer()).post(`/projects/${projectId}/compiler-jobs`),
-    )
+    await authenticated(request(app.getHttpServer()).post(`/projects/${projectId}/compiler-jobs`))
       .set('idempotency-key', 'e2e-archived-mutation')
       .send({})
       .expect(409);
@@ -512,18 +554,16 @@ describe('B2G MVP local API', () => {
     expect(reopened.auditEntries.length).toBeGreaterThan(10);
     expect(reopened.evidenceSnapshot?.version).toBe(snapshot.version);
     const reopenedChatResponse = await authenticated(
-      request(app.getHttpServer()).get(
-        `/simulations/${started.id}/entities/${regulated.id}/chat`,
-      ),
+      request(app.getHttpServer()).get(`/simulations/${started.id}/entities/${regulated.id}/chat`),
     ).expect(200);
     expect(responseData<ChatResponse>(reopenedChatResponse).messages).toHaveLength(2);
 
     await authenticated(request(app.getHttpServer()).delete(`/projects/${projectId}`))
       .send({ confirmProjectId: projectId })
       .expect(200);
-    await authenticated(request(app.getHttpServer()).get(`/projects/${projectId}/workspace`)).expect(
-      404,
-    );
+    await authenticated(
+      request(app.getHttpServer()).get(`/projects/${projectId}/workspace`),
+    ).expect(404);
     const importedResponse = await authenticated(
       request(app.getHttpServer()).post('/backups/import'),
     )
@@ -541,9 +581,7 @@ describe('B2G MVP local API', () => {
       true,
     );
     const recoveredChatResponse = await authenticated(
-      request(app.getHttpServer()).get(
-        `/simulations/${started.id}/entities/${regulated.id}/chat`,
-      ),
+      request(app.getHttpServer()).get(`/simulations/${started.id}/entities/${regulated.id}/chat`),
     ).expect(200);
     expect(responseData<ChatResponse>(recoveredChatResponse).messages).toHaveLength(2);
   }, 30_000);
@@ -557,9 +595,9 @@ describe('B2G MVP local API', () => {
 
   async function waitForJob(jobId: string): Promise<JobResponse> {
     for (let attempt = 0; attempt < 200; attempt += 1) {
-      const response = await authenticated(request(app.getHttpServer()).get(`/jobs/${jobId}`)).expect(
-        200,
-      );
+      const response = await authenticated(
+        request(app.getHttpServer()).get(`/jobs/${jobId}`),
+      ).expect(200);
       const job = responseData<JobResponse>(response);
       if (['completed', 'failed', 'cancelled'].includes(job.status)) return job;
       await delay(10);

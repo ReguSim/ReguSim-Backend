@@ -121,7 +121,8 @@ export type Distribution =
 
 export interface StakeholderAttribute {
   key: string;
-  distribution: Distribution;
+  /** Null is an explicit unknown; the versioned rule-set fallback is then used. */
+  distribution: Distribution | null;
   provenance: Provenance;
 }
 

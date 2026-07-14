@@ -3,10 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { z } from 'zod';
 import { z as schema } from 'zod';
 import { ModelGatewayService } from '../ai/model-gateway.service';
-import {
-  CLAUSE_EXTRACTION_PROMPT,
-  renderPrompt,
-} from '../ai/prompts';
+import { CLAUSE_EXTRACTION_PROMPT, renderPrompt } from '../ai/prompts';
 import type { EvidenceSnapshotResponse } from '../contracts/api-contract';
 import type {
   ClauseModality,
@@ -17,6 +14,7 @@ import type {
   StakeholderObligation,
 } from '../domain/model';
 import { DEFAULT_RULE_SET } from '../domain/model';
+import { withCanonicalStakeholderFactors } from '../domain/factor-catalog';
 import type { reviewCandidateSchema } from '../domain/schemas';
 import { JobsService } from '../jobs/jobs.service';
 import { AuditService } from '../persistence/audit.service';
@@ -98,11 +96,7 @@ export class CompilerService {
     );
   }
 
-  review(
-    projectId: string,
-    candidateId: string,
-    input: ReviewCandidateInput,
-  ): CompilerCandidate {
+  review(projectId: string, candidateId: string, input: ReviewCandidateInput): CompilerCandidate {
     this.projects.assertMutable(projectId);
     const database = this.databases.get(projectId);
     const current = readJsonRow<CompilerCandidate>(
@@ -120,9 +114,11 @@ export class CompilerService {
     if (current.reviewStatus !== 'pending') {
       throw new ConflictException({
         code: 'CANDIDATE_ALREADY_REVIEWED',
-        message: 'Candidate sudah direview. Ubah model domain hasil materialisasi jika perlu revisi.',
+        message:
+          'Candidate sudah direview. Ubah model domain hasil materialisasi jika perlu revisi.',
       });
     }
+    const editedFields = candidateEdits(current, input);
     const edited = {
       ...current,
       ...input,
@@ -131,6 +127,15 @@ export class CompilerService {
       reviewStatus: input.reviewStatus,
       reviewerNote: input.reviewerNote,
       reviewedAt: new Date().toISOString(),
+      provenance:
+        editedFields.length === 0
+          ? current.provenance
+          : {
+              kind: 'analyst' as const,
+              evidenceIds: [...current.provenance.evidenceIds],
+              confidence: current.provenance.confidence,
+              note: `Analyst edited compiler fields: ${editedFields.join(', ')}. Evidence remains linked but the materialized object is not a pure extraction.`,
+            },
     } satisfies CompilerCandidate;
     edited.validationIssues = validateCandidate(edited);
     const blockingIssues = edited.validationIssues.filter(
@@ -341,7 +346,10 @@ export class CompilerService {
 
   private async extractPassage(passage: Passage): Promise<CandidateDraft[]> {
     const deterministic = deterministicExtract(passage.text);
-    if (!this.model.configured || deterministic.every((candidate) => candidate.confidence >= 0.78)) {
+    if (
+      !this.model.configured ||
+      deterministic.every((candidate) => candidate.confidence >= 0.78)
+    ) {
       return deterministic;
     }
     const generated = await this.model.generateStructured(
@@ -403,12 +411,13 @@ export class CompilerService {
         sector: candidate.sector,
         jurisdiction: null,
         roles: rolesFor(candidate.modality),
-        attributes: [],
+        attributes: withCanonicalStakeholderFactors([]),
         provenance: {
-          kind: 'evidence',
-          evidenceIds: [candidate.passageId],
-          confidence: candidate.extractionConfidence,
-          note: 'Materialized from analyst-accepted compiler candidate.',
+          ...structuredClone(candidate.provenance),
+          note:
+            candidate.provenance.kind === 'evidence'
+              ? 'Materialized from an analyst-accepted compiler candidate without field edits.'
+              : candidate.provenance.note,
         },
         version: 1,
         createdAt: now,
@@ -419,14 +428,7 @@ export class CompilerService {
           `INSERT INTO stakeholders(id, project_id, normalized_name, data_json, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?)`,
         )
-        .run(
-          stakeholder.id,
-          candidate.projectId,
-          normalizedName,
-          json(stakeholder),
-          now,
-          now,
-        );
+        .run(stakeholder.id, candidate.projectId, normalizedName, json(stakeholder), now, now);
     }
 
     if (!['obligation', 'prohibition', 'right', 'authority'].includes(candidate.modality)) {
@@ -443,11 +445,7 @@ export class CompilerService {
       exception: candidate.exception,
       sanctionOrConsequence: candidate.sanctionOrConsequence,
       sourceCandidateId: candidate.id,
-      provenance: {
-        kind: 'evidence',
-        evidenceIds: [candidate.passageId],
-        confidence: candidate.extractionConfidence,
-      },
+      provenance: structuredClone(candidate.provenance),
       version: 1,
       createdAt: now,
       updatedAt: now,
@@ -466,11 +464,7 @@ export class CompilerService {
       initialState: 'not_assessed',
       mandatoryPrerequisiteAssignmentIds: [],
       exemptionConfirmed: false,
-      provenance: {
-        kind: 'evidence',
-        evidenceIds: [candidate.passageId],
-        confidence: candidate.extractionConfidence,
-      },
+      provenance: structuredClone(candidate.provenance),
     };
     database
       .prepare(
@@ -528,10 +522,22 @@ function deterministicExtract(text: string): CandidateDraft[] {
     .filter((sentence) => sentence.length >= 8);
   const result: CandidateDraft[] = [];
   const patterns: Array<{ modality: ClauseModality; expression: RegExp; marker: string }> = [
-    { modality: 'obligation', expression: /^(.{2,220}?)\s+(wajib|harus)\s+(.+)$/iu, marker: 'wajib' },
-    { modality: 'prohibition', expression: /^(.{2,220}?)\s+dilarang\s+(.+)$/iu, marker: 'dilarang' },
+    {
+      modality: 'obligation',
+      expression: /^(.{2,220}?)\s+(wajib|harus)\s+(.+)$/iu,
+      marker: 'wajib',
+    },
+    {
+      modality: 'prohibition',
+      expression: /^(.{2,220}?)\s+dilarang\s+(.+)$/iu,
+      marker: 'dilarang',
+    },
     { modality: 'right', expression: /^(.{2,220}?)\s+berhak\s+(.+)$/iu, marker: 'berhak' },
-    { modality: 'authority', expression: /^(.{2,220}?)\s+berwenang\s+(.+)$/iu, marker: 'berwenang' },
+    {
+      modality: 'authority',
+      expression: /^(.{2,220}?)\s+berwenang\s+(.+)$/iu,
+      marker: 'berwenang',
+    },
     { modality: 'definition', expression: /^(.{2,160}?)\s+adalah\s+(.+)$/iu, marker: 'adalah' },
   ];
   for (const sentence of sentences) {
@@ -573,7 +579,11 @@ function deterministicExtract(text: string): CandidateDraft[] {
   return result.slice(0, 30);
 }
 
-function fallbackDraft(modality: ClauseModality, sentence: string, confidence: number): CandidateDraft {
+function fallbackDraft(
+  modality: ClauseModality,
+  sentence: string,
+  confidence: number,
+): CandidateDraft {
   return {
     modality,
     actorCandidate: 'Aktor perlu ditentukan analis',
@@ -636,7 +646,8 @@ function validateCandidate(candidate: CompilerCandidate): string[] {
   const issues: string[] = [];
   if (!candidate.actorCandidate.trim()) issues.push('actor_candidate_required');
   if (!candidate.action.trim()) issues.push('action_required');
-  if (!candidate.passageId || !candidate.sourceAnchor.documentId) issues.push('source_anchor_required');
+  if (!candidate.passageId || !candidate.sourceAnchor.documentId)
+    issues.push('source_anchor_required');
   if (candidate.extractionConfidence < 0.65) issues.push('low_confidence_review_required');
   return issues;
 }
@@ -654,7 +665,9 @@ function mergeDrafts(primary: CandidateDraft[], secondary: CandidateDraft[]): Ca
   return output.slice(0, 30);
 }
 
-function draftFingerprint(candidate: Pick<CandidateDraft, 'modality' | 'actorCandidate' | 'action'>) {
+function draftFingerprint(
+  candidate: Pick<CandidateDraft, 'modality' | 'actorCandidate' | 'action'>,
+) {
   return `${candidate.modality}|${normalizeActor(candidate.actorCandidate)}|${candidate.action.toLowerCase()}`;
 }
 
@@ -682,4 +695,23 @@ function rolesFor(modality: ClauseModality): Stakeholder['roles'] {
   if (modality === 'authority') return ['regulator'];
   if (modality === 'right') return ['affected_group'];
   return ['regulated_entity'];
+}
+
+const REVIEW_EDITABLE_FIELDS = [
+  'actorCandidate',
+  'action',
+  'object',
+  'trigger',
+  'deadline',
+  'frequency',
+  'threshold',
+  'exception',
+  'sanctionOrConsequence',
+  'sector',
+] as const;
+
+function candidateEdits(current: CompilerCandidate, input: ReviewCandidateInput): string[] {
+  return REVIEW_EDITABLE_FIELDS.filter(
+    (field) => input[field] !== undefined && input[field] !== current[field],
+  );
 }

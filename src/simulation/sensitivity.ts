@@ -259,6 +259,7 @@ function buildFactors(
   }
   for (const stakeholder of snapshot.stakeholders) {
     for (const attribute of stakeholder.attributes) {
+      if (attribute.distribution === null) continue;
       const bounds = sensitivityBounds(attribute.distribution, fixedPerturbation);
       if (bounds.low < bounds.high) {
         factors.push({
@@ -313,7 +314,7 @@ function applyFactor(
     (entry) => entry.id === stakeholderScope.stakeholderId,
   );
   const attribute = stakeholder?.attributes.find((entry) => entry.key === stakeholderScope.key);
-  if (!attribute) {
+  if (!attribute || attribute.distribution === null) {
     throw new Error(`Sensitivity factor ${factor.factorId} tidak ditemukan.`);
   }
   attribute.distribution = { type: 'fixed', value };

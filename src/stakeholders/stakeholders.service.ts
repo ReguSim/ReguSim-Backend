@@ -10,6 +10,11 @@ import type {
   StakeholderObligation,
 } from '../domain/model';
 import { DEFAULT_RULE_SET } from '../domain/model';
+import {
+  isCanonicalScenarioParameterKey,
+  isCanonicalStakeholderFactorKey,
+  withCanonicalStakeholderFactors,
+} from '../domain/factor-catalog';
 import type {
   assumptionSchema,
   obligationUpdateSchema,
@@ -46,6 +51,7 @@ export class StakeholdersService {
       id: randomUUID(),
       projectId,
       ...input,
+      attributes: withCanonicalStakeholderFactors(input.attributes),
       version: 1,
       createdAt: now,
       updatedAt: now,
@@ -71,7 +77,14 @@ export class StakeholdersService {
     } catch (error) {
       throw duplicateName(error);
     }
-    this.recordMutation(projectId, 'stakeholder.created', 'stakeholder', stakeholder.id, undefined, stakeholder);
+    this.recordMutation(
+      projectId,
+      'stakeholder.created',
+      'stakeholder',
+      stakeholder.id,
+      undefined,
+      stakeholder,
+    );
     return stakeholder;
   }
 
@@ -86,6 +99,7 @@ export class StakeholdersService {
     const updated: Stakeholder = {
       ...current,
       ...input,
+      attributes: withCanonicalStakeholderFactors(input.attributes),
       id: current.id,
       projectId,
       version: current.version + 1,
@@ -99,13 +113,26 @@ export class StakeholdersService {
             `UPDATE stakeholders SET normalized_name = ?, data_json = ?, updated_at = ?
              WHERE id = ? AND project_id = ?`,
           )
-          .run(normalizeName(updated.name), json(updated), updated.updatedAt, stakeholderId, projectId);
+          .run(
+            normalizeName(updated.name),
+            json(updated),
+            updated.updatedAt,
+            stakeholderId,
+            projectId,
+          );
         this.syncAttributeAssumptions(updated);
       });
     } catch (error) {
       throw duplicateName(error);
     }
-    this.recordMutation(projectId, 'stakeholder.updated', 'stakeholder', stakeholderId, current, updated);
+    this.recordMutation(
+      projectId,
+      'stakeholder.updated',
+      'stakeholder',
+      stakeholderId,
+      current,
+      updated,
+    );
     return updated;
   }
 
@@ -234,9 +261,18 @@ export class StakeholdersService {
     };
     this.databases
       .get(projectId)
-      .prepare('UPDATE obligations SET data_json = ?, updated_at = ? WHERE id = ? AND project_id = ?')
+      .prepare(
+        'UPDATE obligations SET data_json = ?, updated_at = ? WHERE id = ? AND project_id = ?',
+      )
       .run(json(updated), updated.updatedAt, obligationId, projectId);
-    this.recordMutation(projectId, 'obligation.updated', 'obligation', obligationId, current, updated);
+    this.recordMutation(
+      projectId,
+      'obligation.updated',
+      'obligation',
+      obligationId,
+      current,
+      updated,
+    );
     return updated;
   }
 
@@ -283,13 +319,23 @@ export class StakeholdersService {
         'UPDATE stakeholder_obligations SET data_json = ?, updated_at = ? WHERE id = ? AND project_id = ?',
       )
       .run(json(updated), new Date().toISOString(), assignmentId, projectId);
-    this.recordMutation(projectId, 'assignment.updated', 'assignment', assignmentId, current, updated);
+    this.recordMutation(
+      projectId,
+      'assignment.updated',
+      'assignment',
+      assignmentId,
+      current,
+      updated,
+    );
     return updated;
   }
 
   createAssumption(projectId: string, input: AssumptionInput): AssumptionEntry {
     this.projects.assertMutable(projectId);
     this.assertAssumptionScope(projectId, input.scopeType, input.scopeId);
+    this.assertAssumptionInput(input);
+    const database = this.databases.get(projectId);
+    this.assertNoActiveAssumption(database, projectId, input.scopeType, input.scopeId, input.key);
     const now = new Date().toISOString();
     const assumption: AssumptionEntry = {
       id: randomUUID(),
@@ -298,24 +344,33 @@ export class StakeholdersService {
       createdAt: now,
       updatedAt: now,
     };
-    this.databases
-      .get(projectId)
-      .prepare(
-        `INSERT INTO assumptions(
-          id, project_id, scope_type, scope_id, status, data_json, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        assumption.id,
-        projectId,
-        assumption.scopeType,
-        assumption.scopeId,
-        assumption.status,
-        json(assumption),
-        now,
-        now,
-      );
-    this.recordMutation(projectId, 'assumption.created', 'assumption', assumption.id, undefined, assumption);
+    transaction(database, () => {
+      this.applyAssumptionToSource(projectId, assumption);
+      database
+        .prepare(
+          `INSERT INTO assumptions(
+            id, project_id, scope_type, scope_id, status, data_json, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          assumption.id,
+          projectId,
+          assumption.scopeType,
+          assumption.scopeId,
+          assumption.status,
+          json(assumption),
+          now,
+          now,
+        );
+    });
+    this.recordMutation(
+      projectId,
+      'assumption.created',
+      'assumption',
+      assumption.id,
+      undefined,
+      assumption,
+    );
     return assumption;
   }
 
@@ -326,12 +381,8 @@ export class StakeholdersService {
   ): AssumptionEntry {
     this.projects.assertMutable(projectId);
     this.assertAssumptionScope(projectId, input.scopeType, input.scopeId);
-    const current = this.get<AssumptionEntry>(
-      projectId,
-      'assumptions',
-      assumptionId,
-      'ASSUMPTION',
-    );
+    this.assertAssumptionInput(input);
+    const current = this.get<AssumptionEntry>(projectId, 'assumptions', assumptionId, 'ASSUMPTION');
     const updated: AssumptionEntry = {
       ...current,
       ...input,
@@ -340,21 +391,40 @@ export class StakeholdersService {
       createdAt: current.createdAt,
       updatedAt: new Date().toISOString(),
     };
-    this.databases
-      .get(projectId)
-      .prepare(
-        `UPDATE assumptions SET scope_type = ?, scope_id = ?, status = ?, data_json = ?,
-         updated_at = ? WHERE id = ? AND project_id = ?`,
-      )
-      .run(
-        updated.scopeType,
-        updated.scopeId,
-        updated.status,
-        json(updated),
-        updated.updatedAt,
-        assumptionId,
-        projectId,
-      );
+    if (
+      current.scopeType !== updated.scopeType ||
+      current.scopeId !== updated.scopeId ||
+      current.key !== updated.key
+    ) {
+      throw new ConflictException({
+        code: 'ASSUMPTION_IDENTITY_IMMUTABLE',
+        message: 'Scope dan key assumption tidak dapat dipindahkan; buat input kanonis baru.',
+      });
+    }
+    if (current.status !== 'active') {
+      throw new ConflictException({
+        code: 'ASSUMPTION_NOT_ACTIVE',
+        message: 'Hanya assumption aktif yang dapat mengubah input simulasi.',
+      });
+    }
+    const database = this.databases.get(projectId);
+    transaction(database, () => {
+      this.applyAssumptionToSource(projectId, updated);
+      database
+        .prepare(
+          `UPDATE assumptions SET scope_type = ?, scope_id = ?, status = ?, data_json = ?,
+           updated_at = ? WHERE id = ? AND project_id = ?`,
+        )
+        .run(
+          updated.scopeType,
+          updated.scopeId,
+          updated.status,
+          json(updated),
+          updated.updatedAt,
+          assumptionId,
+          projectId,
+        );
+    });
     this.recordMutation(
       projectId,
       'assumption.updated',
@@ -366,7 +436,211 @@ export class StakeholdersService {
     return updated;
   }
 
+  private assertAssumptionInput(input: AssumptionInput): void {
+    if (input.status !== 'active') {
+      throw new ConflictException({
+        code: 'ASSUMPTION_MUST_BE_ACTIVE',
+        message: 'Write assumption hanya menerima status active agar input engine tetap kanonis.',
+      });
+    }
+    const valid =
+      (input.scopeType === 'stakeholder' && isCanonicalStakeholderFactorKey(input.key)) ||
+      (input.scopeType === 'scenario' && isCanonicalScenarioParameterKey(input.key)) ||
+      (input.scopeType === 'relationship' && input.key === 'strength') ||
+      (input.scopeType === 'event' && input.key === 'severity');
+    if (!valid) {
+      throw new ConflictException({
+        code: 'ASSUMPTION_INPUT_NOT_CANONICAL',
+        message: `Assumption ${input.scopeType}/${input.key} tidak memetakan input yang digunakan engine.`,
+      });
+    }
+  }
+
+  private assertNoActiveAssumption(
+    database: ReturnType<DatabaseManagerService['get']>,
+    projectId: string,
+    scopeType: AssumptionEntry['scopeType'],
+    scopeId: string,
+    key: string,
+  ): void {
+    const rows = readJsonRows<AssumptionEntry>(
+      database,
+      `SELECT data_json FROM assumptions
+       WHERE project_id = ? AND scope_type = ? AND scope_id = ? AND status = 'active'
+         AND json_extract(data_json, '$.key') = ?`,
+      projectId,
+      scopeType,
+      scopeId,
+      key,
+    );
+    if (rows.length > 0) throw assumptionIdentityConflict(scopeType, scopeId, key);
+  }
+
+  private applyAssumptionToSource(projectId: string, assumption: AssumptionEntry): void {
+    const database = this.databases.get(projectId);
+    const now = assumption.updatedAt;
+    if (assumption.scopeType === 'stakeholder') {
+      const current = this.get<Stakeholder>(
+        projectId,
+        'stakeholders',
+        assumption.scopeId,
+        'STAKEHOLDER',
+      );
+      const attributes = withCanonicalStakeholderFactors(current.attributes).map((attribute) =>
+        attribute.key === assumption.key
+          ? {
+              key: attribute.key,
+              distribution: structuredClone(assumption.distribution),
+              provenance: structuredClone(assumption.provenance),
+            }
+          : attribute,
+      );
+      const updated: Stakeholder = {
+        ...current,
+        attributes,
+        version: current.version + 1,
+        updatedAt: now,
+      };
+      database
+        .prepare('UPDATE stakeholders SET data_json = ?, updated_at = ? WHERE id = ?')
+        .run(json(updated), now, current.id);
+      return;
+    }
+    if (assumption.scopeType === 'relationship') {
+      const current = this.get<Relationship>(
+        projectId,
+        'relationships',
+        assumption.scopeId,
+        'RELATIONSHIP',
+      );
+      const updated: Relationship = {
+        ...current,
+        strength: structuredClone(assumption.distribution),
+        provenance: structuredClone(assumption.provenance),
+        version: current.version + 1,
+        updatedAt: now,
+      };
+      database
+        .prepare('UPDATE relationships SET data_json = ?, updated_at = ? WHERE id = ?')
+        .run(json(updated), now, current.id);
+      return;
+    }
+    if (assumption.scopeType === 'scenario') {
+      const current = readJsonRow<Scenario>(
+        database,
+        `SELECT data_json FROM scenarios
+         WHERE project_id = ? AND id = ? ORDER BY version DESC LIMIT 1`,
+        projectId,
+        assumption.scopeId,
+      );
+      if (!current || current.status === 'frozen') {
+        throw new ConflictException({
+          code: 'ASSUMPTION_SOURCE_IMMUTABLE',
+          message: 'Scenario frozen tidak dapat diubah melalui assumption.',
+        });
+      }
+      const parameters = current.parameters.filter(({ key }) => key !== assumption.key);
+      parameters.push({
+        key: assumption.key,
+        distribution: structuredClone(assumption.distribution),
+        provenance: structuredClone(assumption.provenance),
+      });
+      const updated: Scenario = { ...current, parameters, updatedAt: now };
+      database
+        .prepare(
+          `UPDATE scenarios SET data_json = ?, updated_at = ?
+           WHERE project_id = ? AND id = ? AND version = ?`,
+        )
+        .run(json(updated), now, projectId, current.id, current.version);
+      return;
+    }
+    if (assumption.scopeType === 'event') {
+      const scenarios = readJsonRows<Scenario>(
+        database,
+        'SELECT data_json FROM scenarios WHERE project_id = ? ORDER BY version DESC',
+        projectId,
+      );
+      const latestById = new Map<string, Scenario>();
+      for (const scenario of scenarios) {
+        if (!latestById.has(scenario.id)) latestById.set(scenario.id, scenario);
+      }
+      const matches = [...latestById.values()].filter((scenario) =>
+        scenario.events.some(({ id }) => id === assumption.scopeId),
+      );
+      if (matches.length !== 1 || matches[0]!.status === 'frozen') {
+        throw new ConflictException({
+          code: 'ASSUMPTION_EVENT_AMBIGUOUS_OR_IMMUTABLE',
+          message:
+            'Event assumption harus memetakan tepat satu event pada scenario mutable terbaru.',
+        });
+      }
+      const current = matches[0]!;
+      const updated: Scenario = {
+        ...current,
+        events: current.events.map((event) =>
+          event.id === assumption.scopeId
+            ? {
+                ...event,
+                severity: structuredClone(assumption.distribution),
+                provenance: structuredClone(assumption.provenance),
+              }
+            : event,
+        ),
+        updatedAt: now,
+      };
+      database
+        .prepare(
+          `UPDATE scenarios SET data_json = ?, updated_at = ?
+           WHERE project_id = ? AND id = ? AND version = ?`,
+        )
+        .run(json(updated), now, projectId, current.id, current.version);
+      return;
+    }
+    throw new ConflictException({
+      code: 'ASSUMPTION_RULE_SCOPE_UNSUPPORTED',
+      message:
+        'Rule-set hanya dapat diubah melalui versi rule yang direview, bukan assumption ad hoc.',
+    });
+  }
+
+  private supersedeMissingAssumptions(
+    projectId: string,
+    scopeType: AssumptionEntry['scopeType'],
+    scopeId: string,
+    retainedKeys: Set<string>,
+  ): void {
+    const database = this.databases.get(projectId);
+    const active = readJsonRows<AssumptionEntry>(
+      database,
+      `SELECT data_json FROM assumptions
+       WHERE project_id = ? AND scope_type = ? AND scope_id = ? AND status = 'active'`,
+      projectId,
+      scopeType,
+      scopeId,
+    );
+    const now = new Date().toISOString();
+    for (const assumption of active) {
+      if (!retainedKeys.has(assumption.key)) this.supersedeAssumption(database, assumption, now);
+    }
+  }
+
+  private supersedeAssumption(
+    database: ReturnType<DatabaseManagerService['get']>,
+    assumption: AssumptionEntry,
+    updatedAt: string,
+  ): void {
+    const superseded: AssumptionEntry = {
+      ...assumption,
+      status: 'superseded',
+      updatedAt,
+    };
+    database
+      .prepare('UPDATE assumptions SET status = ?, data_json = ?, updated_at = ? WHERE id = ?')
+      .run('superseded', json(superseded), updatedAt, assumption.id);
+  }
+
   private syncAttributeAssumptions(stakeholder: Stakeholder): void {
+    const retained = new Set(stakeholder.attributes.map(({ key }) => key));
     for (const attribute of stakeholder.attributes) {
       this.syncDistributionAssumption(
         stakeholder.projectId,
@@ -377,6 +651,12 @@ export class StakeholdersService {
         attribute.provenance,
       );
     }
+    this.supersedeMissingAssumptions(
+      stakeholder.projectId,
+      'stakeholder',
+      stakeholder.id,
+      retained,
+    );
   }
 
   private assertAssumptionScope(
@@ -415,23 +695,30 @@ export class StakeholdersService {
     scopeType: AssumptionEntry['scopeType'],
     scopeId: string,
     key: string,
-    distribution: AssumptionEntry['distribution'],
+    distribution: AssumptionEntry['distribution'] | null,
     provenance: AssumptionEntry['provenance'],
   ): void {
-    if (provenance.kind === 'evidence') return;
     const database = this.databases.get(projectId);
-    const existing = readJsonRow<AssumptionEntry>(
+    const existingRows = readJsonRows<AssumptionEntry>(
       database,
       `SELECT data_json FROM assumptions
        WHERE project_id = ? AND scope_type = ? AND scope_id = ? AND status = 'active'
          AND json_extract(data_json, '$.key') = ?
-       ORDER BY created_at DESC LIMIT 1`,
+       ORDER BY created_at DESC, id`,
       projectId,
       scopeType,
       scopeId,
       key,
     );
+    if (existingRows.length > 1) {
+      throw assumptionIdentityConflict(scopeType, scopeId, key);
+    }
+    const existing = existingRows[0];
     const now = new Date().toISOString();
+    if (distribution === null || provenance.kind === 'evidence') {
+      if (existing) this.supersedeAssumption(database, existing, now);
+      return;
+    }
     if (existing) {
       const updated = { ...existing, distribution, provenance, updatedAt: now };
       database
@@ -460,12 +747,7 @@ export class StakeholdersService {
       .run(assumption.id, projectId, scopeType, scopeId, 'active', json(assumption), now, now);
   }
 
-  private get<T>(
-    projectId: string,
-    table: string,
-    id: string,
-    resourceName: string,
-  ): T {
+  private get<T>(projectId: string, table: string, id: string, resourceName: string): T {
     const value = readJsonRow<T>(
       this.databases.get(projectId),
       `SELECT data_json FROM ${table} WHERE id = ? AND project_id = ?`,
@@ -533,5 +815,16 @@ function invalidAssumptionScope(scopeType: string, scopeId: string): NotFoundExc
   return new NotFoundException({
     code: 'ASSUMPTION_SCOPE_NOT_FOUND',
     message: `Scope ${scopeType} ${scopeId} tidak ditemukan pada project ini.`,
+  });
+}
+
+function assumptionIdentityConflict(
+  scopeType: string,
+  scopeId: string,
+  key: string,
+): ConflictException {
+  return new ConflictException({
+    code: 'ASSUMPTION_IDENTITY_CONFLICT',
+    message: `Assumption aktif ${scopeType}/${scopeId}/${key} sudah ada atau ambigu.`,
   });
 }
