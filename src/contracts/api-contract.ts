@@ -8,6 +8,7 @@ import type {
   Project,
   ProportionInterval,
   Provenance,
+  ReportClaim,
   Relationship,
   Scenario,
   SensitivityAnalysis,
@@ -278,10 +279,52 @@ export interface SimulationManifestResponse {
 export interface ReportResponse {
   id: string;
   simulationBatchId: string;
-  structured: Record<string, unknown>;
+  structured: StructuredReportResponse;
   markdown: string;
   narrativeProvider: 'ollama' | 'deterministic-fallback';
+  modelManifest: { provider: string; model: string; version: string } | null;
+  promptManifest: { id: string; version: string };
   createdAt: string;
+}
+
+export interface StructuredReportResponse {
+  version: 'regusim-ria/1.0';
+  title: string;
+  projectId: string;
+  simulationBatchId: string;
+  scenario: {
+    id: string;
+    name: string;
+    version: number;
+    policyObjective: string;
+  };
+  claims: ReportClaim[];
+  sections: Array<{
+    id: string;
+    title: string;
+    narrative: string;
+    claimIds: string[];
+  }>;
+  evidenceIndex: Array<{
+    id: string;
+    documentId: string;
+    documentTitle: string;
+    page: number | null;
+    section: string | null;
+    paragraph: number | null;
+    excerpt: string;
+  }>;
+  metrics: {
+    runCount: number;
+    completedRuns: number;
+    stateDistribution: Record<ObligationState, number>;
+    bottlenecks: Array<{ key: string; frequency: number }>;
+    sensitivity: SensitivityAnalysis;
+  };
+  reactions: SimulationStakeholderReactionResponse[];
+  assumptions: SimulationAssumptionResponse[];
+  manifest: SimulationManifestResponse;
+  limitations: string[];
 }
 
 export type ReportRequest = Record<string, never>;
@@ -310,7 +353,7 @@ export interface DiagnosticsRequest {
 }
 
 export interface ChatResponse {
-  chatId: string;
+  chatId: string | null;
   simulationBatchId: string;
   stakeholderId: string;
   messages: ChatMessageResponse[];

@@ -14,6 +14,7 @@ import { ScenariosModule } from './scenarios/scenarios.module';
 import { SimulationsModule } from './simulations/simulations.module';
 import { OperationsModule } from './operations/operations.module';
 import { RetrievalModule } from './retrieval/retrieval.module';
+import { ReportingModule } from './reporting/reporting.module';
 
 @Module({
   imports: [
@@ -28,6 +29,7 @@ import { RetrievalModule } from './retrieval/retrieval.module';
     StakeholdersModule,
     ScenariosModule,
     SimulationsModule,
+    ReportingModule,
     OperationsModule,
   ],
   controllers: [SystemController],

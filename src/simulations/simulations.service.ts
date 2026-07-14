@@ -114,6 +114,10 @@ export class SimulationsService {
     return this.toResponse(this.getRecord(simulationId));
   }
 
+  getSnapshot(simulationId: string): SimulationSnapshot {
+    return structuredClone(this.getRecord(simulationId).snapshot);
+  }
+
   getResults(simulationId: string): SimulationResultsResponse {
     const batch = this.getRecord(simulationId);
     if (batch.status === 'queued' || batch.status === 'running') {
