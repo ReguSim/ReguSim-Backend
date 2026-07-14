@@ -1,6 +1,7 @@
 {
   "name": "@regusim/newgen-backend",
   "version": "0.1.0",
+  "packageManager": "pnpm@11.7.0",
   "private": true,
   "description": "Local-first B2G regulatory-response API and deterministic simulation engine.",
   "license": "UNLICENSED",
