@@ -10,7 +10,7 @@ Core MVP backend telah mengimplementasikan document intake PDF/TXT/MD, regulator
 
 ReguSim adalah alat scenario exploration, bukan sistem prediksi perilaku masyarakat, pemberi keputusan hukum, atau pengganti regulatory impact assessment, konsultasi publik, domain expert, dan keputusan manusia. Build atau automated test yang lulus juga belum membuktikan bahwa aplikasi desktop telah ditandatangani, lolos review legal/domain, atau siap dipakai di production.
 
-Snapshot verifikasi 14 Juli 2026 mencatat ESLint, TypeScript, 32 file test/140 test, production build, loopback startup smoke, dan integrasi HTTP frontend–backend lulus. Bukti dan gate yang masih terbuka dicatat di [MVP acceptance matrix](docs/quality/MVP_ACCEPTANCE_MATRIX.md) dan [release gate](docs/governance/RELEASE_GATE.md).
+Snapshot verifikasi 14 Juli 2026 mencatat ESLint, TypeScript, 32 test files/140 tests, production build, loopback startup smoke, dan integrasi HTTP frontend–backend lulus. Bukti dan gate yang masih terbuka dicatat di [MVP acceptance matrix](docs/quality/MVP_ACCEPTANCE_MATRIX.md) dan [release gate](docs/governance/RELEASE_GATE.md).
 
 ## Arsitektur ringkas
 
@@ -195,7 +195,7 @@ Pengujian gold set tersedia melalui `pnpm evaluate:gold-set`; protokol dan cara 
 
 ## Menjalankan bersama frontend
 
-Dalam workspace ini, repository pasangan berada di [frontend](../frontend/README.md). Jalankan backend dan frontend pada dua terminal berbeda. Nilai berikut harus cocok:
+Dalam workspace lokal ini, repository pasangan berada di `../frontend`. Setelah remote GitHub dibuat, tambahkan URL repository frontend organisasi pada bagian ini. Jalankan backend dan frontend pada dua terminal berbeda. Nilai berikut harus cocok:
 
 ```text
 backend  REGUSIM_LOCAL_TOKEN
