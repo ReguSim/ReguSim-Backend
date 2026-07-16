@@ -124,6 +124,7 @@ describe('B2G MVP local API', () => {
       documents: [
         {
           filename,
+          role: 'focus_regulation',
           metadata: {
             issuer: 'Regulator Sintetis',
             title: 'Ketentuan Pelaporan Insiden Sintetis',
@@ -160,15 +161,19 @@ describe('B2G MVP local API', () => {
     let workspace = await getWorkspace();
     expect(workspace.documents[0]?.status).toBe('ready');
     expect(workspace.compilerCandidates).toHaveLength(1);
+    const policyDeltasResponse = await authenticated(
+      request(app.getHttpServer()).get(`/projects/${projectId}/policy-deltas`),
+    ).expect(200);
+    const [policyDelta] = responseData<Array<{ id: string }>>(policyDeltasResponse);
+    expect(policyDelta).toBeDefined();
     await authenticated(
       request(app.getHttpServer()).patch(
-        `/projects/${projectId}/compiler-candidates/${workspace.compilerCandidates[0]!.id}`,
+        `/projects/${projectId}/policy-deltas/${policyDelta!.id}/review`,
       ),
     )
       .send({
-        reviewStatus: 'accepted',
-        reviewerNote: 'Diverifikasi dan diperjelas pada fixture sintetis.',
-        action: 'menyampaikan laporan insiden material terverifikasi',
+        reviewStatus: 'approved',
+        reviewerNote: 'Policy delta fixture sintetis disetujui.',
       })
       .expect(200);
 
@@ -200,10 +205,10 @@ describe('B2G MVP local API', () => {
     const assignment = workspace.assignments[0]!;
     expect(regulated.name).toBe('Penyelenggara');
     expect(regulated.provenance).toMatchObject({
-      kind: 'analyst',
+      kind: 'derived',
       evidenceIds: [expect.any(String)],
     });
-    expect(obligation.provenance.kind).toBe('analyst');
+    expect(obligation.provenance.kind).toBe('derived');
     expect(regulated.attributes.map(({ key }) => key)).toEqual(
       expect.arrayContaining([
         'legal_exposure',
@@ -389,12 +394,15 @@ describe('B2G MVP local API', () => {
     const trace = responseData<{
       seed: number;
       manifestHash: string;
+      source: 'persisted' | 'regenerated';
+      persisted: boolean;
       transitions: Array<{
         factors: { uncertainty: number };
         assumptionIds: string[];
       }>;
     }>(traceResponse);
     expect(trace.manifestHash).toMatch(/^[a-f0-9]{64}$/);
+    expect(trace).toMatchObject({ source: 'persisted', persisted: true });
     expect(
       trace.transitions.some(
         ({ factors }) => factors.uncertainty >= 0.55 && factors.uncertainty <= 0.8,
@@ -406,10 +414,23 @@ describe('B2G MVP local API', () => {
       ),
     ).toBe(true);
 
+    const debugTraceResponse = await authenticated(
+      request(app.getHttpServer()).post(`/simulations/${started.id}/traces/1/regenerate`),
+    ).expect(201);
+    expect(
+      responseData<{ source: string; persisted: boolean; regenerationVerified: boolean }>(
+        debugTraceResponse,
+      ),
+    ).toMatchObject({ source: 'persisted', persisted: true, regenerationVerified: true });
+
     const resultsResponse = await authenticated(
       request(app.getHttpServer()).get(`/simulations/${started.id}/results`),
     ).expect(200);
     const results = responseData<SimulationResultsResponse>(resultsResponse);
+    expect(results.traces.persistedFullTraceCount).toBeGreaterThanOrEqual(2);
+    expect(results.traces.persistedFullTraceCount + results.traces.regenerableRunCount).toBe(
+      results.traces.availableRunCount,
+    );
     expect(results.timeline).toHaveLength(2);
     expect(results.obligations).toHaveLength(1);
     expect(

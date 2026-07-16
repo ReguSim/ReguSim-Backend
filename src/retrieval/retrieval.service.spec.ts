@@ -1,7 +1,8 @@
 import { BadRequestException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { RuntimeConfigService } from '../config/runtime-config.service';
 import type {
   CompilerCandidate,
   Obligation,
@@ -17,6 +18,7 @@ import {
 import type { EmbeddingManifest, EmbeddingProvider } from './embedding-provider';
 import { cosineSimilarity, ExactVectorIndex } from './exact-vector-index';
 import { RetrievalService } from './retrieval.service';
+import { PersistentVectorIndexService } from './persistent-vector-index.service';
 
 const NOW = '2026-07-14T12:00:00.000Z';
 
@@ -25,6 +27,7 @@ describe('RetrievalService', () => {
   let provider: FixtureEmbeddingProvider;
   let retrieval: RetrievalService;
   let model: RetrievalModelFixture;
+  const persistentServices: PersistentVectorIndexService[] = [];
 
   beforeEach(() => {
     fixture = createApplicationSliceFixture();
@@ -39,14 +42,15 @@ describe('RetrievalService', () => {
   });
 
   afterEach(() => {
+    for (const service of persistentServices.splice(0)) service.onModuleDestroy();
     fixture.dispose();
   });
 
   it('indexes Float32 vectors once and fuses lexical and exact semantic ranks with configurable RRF', async () => {
     const indexed = await retrieval.indexProject(fixture.ids.projectId);
     const unchanged = await retrieval.indexProject(fixture.ids.projectId);
-    expect(indexed).toMatchObject({ status: 'completed', indexed: 3, skippedUnchanged: 0 });
-    expect(unchanged).toMatchObject({ status: 'completed', indexed: 0, skippedUnchanged: 3 });
+    expect(indexed).toMatchObject({ status: 'completed', indexed: 4, skippedUnchanged: 0 });
+    expect(unchanged).toMatchObject({ status: 'completed', indexed: 0, skippedUnchanged: 4 });
     expect(provider.calls).toBe(1);
 
     const response = await retrieval.search(fixture.ids.projectId, {
@@ -55,7 +59,8 @@ describe('RetrievalService', () => {
     });
 
     expect(response.status).toBe('ok');
-    expect(response.evidenceIds).toEqual([model.passageA]);
+    expect(response.evidenceIds[0]).toBe(model.passageA);
+    expect(response.evidenceIds).toContain(model.passageA);
     expect(response.results[0]).toMatchObject({
       matchedBy: ['lexical', 'semantic'],
       scores: { lexicalRank: 1, semanticRank: 1, cosine: 1 },
@@ -207,6 +212,45 @@ describe('RetrievalService', () => {
       answerability: { reason: 'NO_ELIGIBLE_PASSAGES' },
     });
   });
+
+  it('migrates legacy JSON embeddings once and never rescans or rebuilds them on the second search', async () => {
+    await retrieval.indexProject(fixture.ids.projectId);
+    const legacy = new ExactVectorIndex(fixture.databases);
+    const persistent = new PersistentVectorIndexService({
+      dataDirectory: fixture.dataDirectory,
+    } as RuntimeConfigService);
+    persistentServices.push(persistent);
+    const migratedRetrieval = new RetrievalService(
+      fixture.databases,
+      fixture.projects,
+      legacy,
+      provider,
+      persistent,
+    );
+    const legacyReads = vi.spyOn(legacy, 'records');
+    const upserts = vi.spyOn(persistent, 'upsert');
+    const rebuilds = vi.spyOn(persistent, 'rebuild');
+
+    const first = await migratedRetrieval.search(fixture.ids.projectId, {
+      text: 'pelaporan insiden',
+    });
+    expect(first.evidenceIds).toEqual([model.passageA]);
+    expect(legacyReads).toHaveBeenCalledTimes(1);
+    expect(upserts).toHaveBeenCalledTimes(1);
+    expect(rebuilds).toHaveBeenCalledTimes(1);
+
+    legacyReads.mockClear();
+    upserts.mockClear();
+    rebuilds.mockClear();
+    const second = await migratedRetrieval.search(fixture.ids.projectId, {
+      text: 'pelaporan insiden',
+    });
+
+    expect(second.evidenceIds).toEqual([model.passageA]);
+    expect(legacyReads).not.toHaveBeenCalled();
+    expect(upserts).not.toHaveBeenCalled();
+    expect(rebuilds).not.toHaveBeenCalled();
+  });
 });
 
 describe('cosineSimilarity', () => {
@@ -233,7 +277,7 @@ class FixtureEmbeddingProvider implements EmbeddingProvider {
 
   manifest(): EmbeddingManifest | null {
     return this.configured
-      ? { provider: 'fixture', model: 'multilingual-fixture', version: 'sha256:fixture-v1' }
+      ? { provider: 'fixture', model: 'multilingual-fixture', version: 'f'.repeat(64) }
       : null;
   }
 
@@ -264,6 +308,15 @@ interface RetrievalModelFixture {
 
 function seedRetrievalModel(fixture: ApplicationSliceFixture): RetrievalModelFixture {
   const database = fixture.databases.get(fixture.ids.projectId);
+  const firstAvailableOrdinal = Number(
+    (
+      database
+        .prepare(
+          'SELECT COALESCE(MAX(ordinal), -1) + 1 AS ordinal FROM passages WHERE document_id = ?',
+        )
+        .get(fixture.ids.documentId) as { ordinal: number }
+    ).ordinal,
+  );
   const stakeholderA = readJsonRow<Stakeholder>(
     database,
     'SELECT data_json FROM stakeholders WHERE id = ?',
@@ -300,19 +353,19 @@ function seedRetrievalModel(fixture: ApplicationSliceFixture): RetrievalModelFix
     database,
     fixture,
     'ketentuan pelaporan insiden mewajibkan penyelenggara mengirim laporan',
-    0,
+    firstAvailableOrdinal,
   );
   const passageB = insertPassage(
     database,
     fixture,
     'ketentuan vendor teknologi memastikan sistem pelaporan tersedia',
-    1,
+    firstAvailableOrdinal + 1,
   );
   const passageC = insertPassage(
     database,
     fixture,
     'ketentuan kelompok konsumen menerima layanan setelah gangguan',
-    2,
+    firstAvailableOrdinal + 2,
   );
   insertCandidate(
     database,

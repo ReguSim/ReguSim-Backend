@@ -5,9 +5,13 @@ import { randomUUID } from 'node:crypto';
 import type { EvidenceSnapshotResponse } from '../../src/contracts/api-contract';
 import { RuntimeConfigService } from '../../src/config/runtime-config.service';
 import type {
+  CompilerCandidate,
   Distribution,
   DocumentRecord,
+  FocusRegulation,
   Obligation,
+  PolicyDelta,
+  Project,
   Provenance,
   Stakeholder,
   StakeholderObligation,
@@ -16,7 +20,7 @@ import { JobsService } from '../../src/jobs/jobs.service';
 import { AuditService } from '../../src/persistence/audit.service';
 import { DatabaseManagerService } from '../../src/persistence/database-manager.service';
 import { EvidenceStateService } from '../../src/persistence/evidence-state.service';
-import { json } from '../../src/persistence/json-store';
+import { json, readJsonRow } from '../../src/persistence/json-store';
 import { ProjectsService } from '../../src/projects/projects.service';
 import { ScenariosService } from '../../src/scenarios/scenarios.service';
 import { SimulationBatchExecutor } from '../../src/simulations/simulation-batch.executor';
@@ -178,7 +182,15 @@ export function insertEvidenceSnapshot(
 
 function seedProjectModel(databases: DatabaseManagerService, projectId: string) {
   const database = databases.get(projectId);
+  const baseline = readJsonRow<Project>(
+    database,
+    'SELECT data_json FROM projects WHERE id = ?',
+    projectId,
+  )?.baselineBinding;
+  if (!baseline) throw new Error('Application fixture requires a baseline binding.');
   const documentId = randomUUID();
+  const passageId = randomUUID();
+  const candidateId = randomUUID();
   const stakeholderId = randomUUID();
   const obligationId = randomUUID();
   const assignmentId = randomUUID();
@@ -190,6 +202,8 @@ function seedProjectModel(databases: DatabaseManagerService, projectId: string) 
     originalName: 'regulasi-sintetis.md',
     storedName: `${documentId}.md`,
     kind: 'md',
+    role: 'focus_regulation',
+    roleDeclared: true,
     sha256: 'a'.repeat(64),
     sizeBytes: 1_024,
     issuer: 'Regulator Sintetis',
@@ -247,7 +261,7 @@ function seedProjectModel(databases: DatabaseManagerService, projectId: string) 
     deadline: '24 jam',
     exception: null,
     sanctionOrConsequence: 'teguran tertulis',
-    sourceCandidateId: null,
+    sourceCandidateId: candidateId,
     provenance,
     version: 1,
     createdAt: NOW,
@@ -267,12 +281,76 @@ function seedProjectModel(databases: DatabaseManagerService, projectId: string) 
     version: evidenceVersion,
     projectId,
     documentHashes: [document.sha256],
-    acceptedCandidateIds: [randomUUID()],
+    acceptedCandidateIds: [candidateId],
     stakeholderModelVersion: 'stakeholder-model-v1',
     createdAt: NOW,
     valid: true,
     invalidatedAt: null,
     invalidationReason: null,
+  };
+  const focus: FocusRegulation = {
+    id: randomUUID(),
+    projectId,
+    documentId,
+    baseline,
+    status: 'ready',
+    createdAt: NOW,
+    updatedAt: NOW,
+  };
+  const sourceAnchor = {
+    documentId,
+    page: null,
+    section: 'Pasal 1',
+    paragraph: 1,
+    startOffset: 0,
+    endOffset: 57,
+    excerpt: 'Penyelenggara Sintetis wajib menyampaikan laporan insiden.',
+  };
+  const candidate: CompilerCandidate = {
+    id: candidateId,
+    projectId,
+    passageId,
+    sourceAnchor,
+    modality: 'obligation',
+    actorCandidate: stakeholder.name,
+    action: obligation.action,
+    object: obligation.object,
+    trigger: obligation.trigger,
+    deadline: obligation.deadline,
+    frequency: null,
+    threshold: null,
+    exception: obligation.exception,
+    sanctionOrConsequence: obligation.sanctionOrConsequence,
+    sector: stakeholder.sector,
+    extractionConfidence: 0.9,
+    provenance: {
+      kind: 'derived',
+      evidenceIds: [passageId],
+      note: 'Synthetic materialized policy-delta fixture.',
+      confidence: 0.9,
+    },
+    reviewStatus: 'accepted',
+    validationIssues: [],
+    reviewerNote: 'Synthetic approved policy-delta fixture.',
+    materializedStakeholderId: stakeholderId,
+    materializedObligationId: obligationId,
+    extractionModelManifest: null,
+    extractionPromptManifest: null,
+    createdAt: NOW,
+    reviewedAt: NOW,
+  };
+  const delta: PolicyDelta = {
+    id: randomUUID(),
+    projectId,
+    focusRegulationId: focus.id,
+    documentId,
+    baseline,
+    candidateIds: [candidateId],
+    reviewStatus: 'approved',
+    reviewerNote: 'Synthetic approved policy delta fixture.',
+    operations: [],
+    createdAt: NOW,
+    reviewedAt: NOW,
   };
 
   database
@@ -281,6 +359,43 @@ function seedProjectModel(databases: DatabaseManagerService, projectId: string) 
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(document.id, projectId, document.sha256, document.status, json(document), NOW, NOW);
+  database
+    .prepare(
+      `INSERT INTO passages(
+         id, project_id, document_id, ordinal, text, hierarchy_json, anchor_json
+       ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      passageId,
+      projectId,
+      document.id,
+      0,
+      sourceAnchor.excerpt,
+      json(['Pasal 1']),
+      json(sourceAnchor),
+    );
+  database
+    .prepare(
+      `INSERT INTO compiler_candidates(
+         id, project_id, passage_id, review_status, data_json, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(candidate.id, projectId, passageId, 'accepted', json(candidate), NOW, NOW);
+  database
+    .prepare(
+      `INSERT INTO focus_regulations(
+         id, project_id, document_id, status, data_json, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(focus.id, projectId, document.id, focus.status, json(focus), NOW, NOW);
+  database
+    .prepare(
+      `INSERT INTO policy_deltas(
+         id, project_id, focus_regulation_id, document_id, review_status,
+         data_json, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(delta.id, projectId, focus.id, document.id, 'approved', json(delta), NOW, NOW);
   database
     .prepare(
       `INSERT INTO stakeholders(id, project_id, normalized_name, data_json, created_at, updated_at)

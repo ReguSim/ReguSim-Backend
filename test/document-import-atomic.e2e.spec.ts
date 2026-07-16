@@ -1,7 +1,7 @@
 import multipart from '@fastify/multipart';
 import { Test, type TestingModule } from '@nestjs/testing';
 import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fastify';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import request, { type Response, type Test as RequestTest } from 'supertest';
@@ -10,6 +10,7 @@ import { AppModule } from '../src/app.module';
 import { ApiExceptionFilter } from '../src/common/api-exception.filter';
 import type { ProjectSummary, WorkspaceResponse } from '../src/contracts/api-contract';
 import { ProjectBackupService } from '../src/operations/project-backup.service';
+import { DatabaseManagerService } from '../src/persistence/database-manager.service';
 import { ProjectsService } from '../src/projects/projects.service';
 
 const TOKEN = 'atomic-import-test-token-at-least-32-characters';
@@ -71,6 +72,9 @@ describe('atomic document multipart intake', () => {
     const workspace = responseData<WorkspaceResponse>(workspaceResponse);
     expect(workspace.documents).toEqual([]);
     expect(workspace.jobs).toEqual([]);
+    const databases = moduleRef.get(DatabaseManagerService);
+    expect(readdirSync(databases.projectSubpath(projectId, 'ingestion-staging'))).toEqual([]);
+    expect(readdirSync(databases.projectSubpath(projectId, 'source-docs'))).toEqual([]);
   });
 
   it('overrides the document-sized transport limit for portable backup import', async () => {

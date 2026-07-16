@@ -21,7 +21,7 @@ describe('SimulationsService', () => {
     fixture.dispose();
   });
 
-  it('runs Monte Carlo outside the LLM path and persists aggregate and traces', async () => {
+  it('persists aggregate-ready summaries and retains only sampled/outlier/debug full traces', async () => {
     const started = fixture.simulations.start(
       scenarioId,
       { runCount: 4, seed: 91_337 },
@@ -63,6 +63,24 @@ describe('SimulationsService', () => {
     expect(result.reactions).toHaveLength(1);
     expect(result.timeline.length).toBeGreaterThan(0);
     expect(result.assumptions.length).toBeGreaterThan(0);
+    expect(result.traces).toMatchObject({
+      availableRunCount: 4,
+      persistedFullTraceCount: 1,
+      regenerableRunCount: 3,
+      retentionPolicy: 'sampled_outlier_debug',
+    });
+    const storedRows = fixture.databases
+      .get(fixture.ids.projectId)
+      .prepare('SELECT data_json FROM simulation_runs WHERE batch_id = ? ORDER BY run_index')
+      .all(started.id) as unknown as Array<{ data_json: string }>;
+    expect(storedRows).toHaveLength(4);
+    expect(JSON.parse(storedRows[0]!.data_json)).toMatchObject({
+      format: 'regusim-run-summary/1',
+      transitionCount: expect.any(Number),
+      eventCount: expect.any(Number),
+    });
+    expect(JSON.parse(storedRows[0]!.data_json)).not.toHaveProperty('transitions');
+    expect(JSON.parse(storedRows[0]!.data_json)).not.toHaveProperty('events');
     expect(result.traces.runs.map((run) => run.seed)).toEqual(
       [0, 1, 2, 3].map((runIndex) => fixture.simulations.getTrace(started.id, runIndex).seed),
     );
@@ -80,13 +98,37 @@ describe('SimulationsService', () => {
     const trace = fixture.simulations.getTrace(started.id, 0);
     expect(trace.events.length).toBeGreaterThan(0);
     expect(trace.manifestHash).toMatch(/^[a-f0-9]{64}$/);
+    expect(trace).toMatchObject({
+      source: 'persisted',
+      persisted: true,
+      retentionReason: 'deterministic_sample',
+      regenerationVerified: true,
+    });
+    const regenerated = fixture.simulations.getTrace(started.id, 1);
+    expect(regenerated).toMatchObject({
+      source: 'regenerated',
+      persisted: false,
+      retentionReason: null,
+      regenerationVerified: true,
+    });
+    expect(regenerated.manifestHash).toBe(result.traces.runs[1]!.manifestHash);
+    expect(fixture.simulations.regenerateTrace(started.id, 1)).toMatchObject({
+      source: 'persisted',
+      persisted: true,
+      retentionReason: 'debug',
+    });
+    const resultAfterDebug = fixture.simulations.getResults(started.id);
+    expect(resultAfterDebug.traces).toMatchObject({
+      persistedFullTraceCount: 2,
+      regenerableRunCount: 2,
+    });
     expect(fixture.simulations.verifyReplay(started.id, 0)).toMatchObject({
       snapshotHashMatches: true,
       runHashMatches: true,
     });
 
     fixture.databases.close(fixture.ids.projectId);
-    expect(fixture.simulations.getResults(started.id)).toEqual(result);
+    expect(fixture.simulations.getResults(started.id)).toEqual(resultAfterDebug);
   });
 
   it('replays the same frozen snapshot and seed deterministically across batches', async () => {
@@ -106,6 +148,29 @@ describe('SimulationsService', () => {
         sensitivity: fixture.simulations.getResults(second.id).aggregate?.sensitivity,
       }),
     );
+  });
+
+  it('fails closed when an on-demand regenerated trace does not match the stored run hash', async () => {
+    const started = fixture.simulations.start(scenarioId, { runCount: 2, seed: 777 });
+    await fixture.simulations.waitForIdle(started.id);
+    const database = fixture.databases.get(fixture.ids.projectId);
+    const row = database
+      .prepare('SELECT data_json FROM simulation_runs WHERE batch_id = ? AND run_index = 1')
+      .get(started.id) as { data_json: string };
+    const compact = JSON.parse(row.data_json) as Record<string, unknown>;
+    compact.manifestHash = 'f'.repeat(64);
+    database
+      .prepare('UPDATE simulation_runs SET data_json = ? WHERE batch_id = ? AND run_index = 1')
+      .run(JSON.stringify(compact), started.id);
+
+    expect(() => fixture.simulations.getTrace(started.id, 1)).toThrow(ConflictException);
+    expect(
+      database
+        .prepare(
+          'SELECT COUNT(*) AS count FROM simulation_run_traces WHERE batch_id = ? AND run_index = 1',
+        )
+        .get(started.id),
+    ).toMatchObject({ count: 0 });
   });
 
   it('honors a cooperative cancel before the first run and persists a consistent partial aggregate', async () => {

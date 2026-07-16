@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ConflictException } from '@nestjs/common';
 import { ModelGatewayService } from '../ai/model-gateway.service';
 import { RuntimeConfigService } from '../config/runtime-config.service';
 import type { DocumentRecord, Passage } from '../domain/model';
@@ -119,11 +120,27 @@ describe('Compiler model manifest persistence', () => {
       extractionModelManifest: null,
       extractionPromptManifest: null,
     });
-    compiler.review(project.id, generated!.id, { reviewStatus: 'accepted', reviewerNote: null });
-    compiler.review(project.id, deterministic!.id, {
-      reviewStatus: 'rejected',
-      reviewerNote: 'Fixture memilih candidate model.',
-    });
+    expect(() =>
+      compiler.review(project.id, generated!.id, {
+        reviewStatus: 'accepted',
+        reviewerNote: null,
+      }),
+    ).toThrow(ConflictException);
+    compiler.review(
+      project.id,
+      generated!.id,
+      { reviewStatus: 'accepted', reviewerNote: null },
+      'graph_proposal',
+    );
+    compiler.review(
+      project.id,
+      deterministic!.id,
+      {
+        reviewStatus: 'rejected',
+        reviewerNote: 'Fixture memilih candidate model.',
+      },
+      'graph_proposal',
+    );
 
     const evidence = compiler.freezeEvidence(project.id);
 
@@ -159,6 +176,8 @@ function seedDocumentAndPassage(databases: DatabaseManagerService, projectId: st
     originalName: 'fixture.md',
     storedName: `${documentId}.md`,
     kind: 'md',
+    role: 'focus_regulation',
+    roleDeclared: true,
     sha256: 'f'.repeat(64),
     sizeBytes: text.length,
     issuer: 'Regulator Fixture',

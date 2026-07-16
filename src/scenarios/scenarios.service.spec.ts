@@ -1,9 +1,18 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { UnprocessableEntityException } from '@nestjs/common';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EvidenceSnapshotResponse } from '../contracts/api-contract';
-import type { Passage, Scenario, StakeholderObligation } from '../domain/model';
-import { json, readJsonRow } from '../persistence/json-store';
+import type {
+  CompilerCandidate,
+  DocumentRecord,
+  FocusRegulation,
+  Passage,
+  PolicyDelta,
+  ProjectGraphComposition,
+  Scenario,
+  StakeholderObligation,
+} from '../domain/model';
+import { json, readJsonRow, readJsonRows } from '../persistence/json-store';
 import {
   type ApplicationSliceFixture,
   createApplicationSliceFixture,
@@ -11,6 +20,9 @@ import {
   runnableScenarioInput,
 } from '../../test/fixtures/application-slice';
 import { ExactVectorIndex } from '../retrieval/exact-vector-index';
+import { EvidenceStateService } from '../persistence/evidence-state.service';
+import type { GraphCompositionService } from '../graph/graph-composition.service';
+import { ScenariosService } from './scenarios.service';
 
 describe('ScenariosService', () => {
   let fixture: ApplicationSliceFixture;
@@ -57,13 +69,22 @@ describe('ScenariosService', () => {
 
   it('copies exact compiler manifests and gates embedding manifest on current full coverage', () => {
     const database = fixture.databases.get(fixture.ids.projectId);
+    const nextOrdinal = Number(
+      (
+        database
+          .prepare(
+            'SELECT COALESCE(MAX(ordinal), -1) + 1 AS ordinal FROM passages WHERE document_id = ?',
+          )
+          .get(fixture.ids.documentId) as { ordinal: number }
+      ).ordinal,
+    );
     const passageId = randomUUID();
     const text = 'Penyelenggara wajib menyimpan bukti pelaporan.';
     const passage: Passage = {
       id: passageId,
       projectId: fixture.ids.projectId,
       documentId: fixture.ids.documentId,
-      ordinal: 0,
+      ordinal: nextOrdinal,
       text,
       hierarchy: ['Fixture'],
       anchor: {
@@ -275,4 +296,247 @@ describe('ScenariosService', () => {
     );
     expect(() => fixture.scenarios.freeze(scenarioId)).toThrow(UnprocessableEntityException);
   });
+
+  it('pins sourceComposition and graph hash to only approved deltas selected by the scenario', () => {
+    const database = fixture.databases.get(fixture.ids.projectId);
+    const selectedDelta = readJsonRows<PolicyDelta>(
+      database,
+      `SELECT data_json FROM policy_deltas
+       WHERE project_id = ? AND document_id = ? AND review_status = 'approved'`,
+      fixture.ids.projectId,
+      fixture.ids.documentId,
+    )[0]!;
+    const unselectedDocument = cloneFocusDocument(database, fixture.ids.projectId);
+    const unselectedDelta = seedApprovedDeltaForDocument(
+      database,
+      fixture.ids.projectId,
+      unselectedDocument.id,
+      fixture.ids.stakeholderId,
+      fixture.ids.obligationId,
+    );
+    const compose = vi.fn(
+      (_projectId: string, scope: { approvedPolicyDeltaIds?: readonly string[] }) => {
+        const ids = [...(scope.approvedPolicyDeltaIds ?? [])].sort();
+        return {
+          projectId: fixture.ids.projectId,
+          baseline: baselineBinding(),
+          approvedOverlayIds: [],
+          approvedPolicyDeltaIds: ids,
+          nodes: [],
+          edges: [],
+          pendingChangeSetCount: 0,
+          pendingPolicyDeltaCount: 0,
+          snapshotHash: createHash('sha256').update(JSON.stringify(ids)).digest('hex'),
+          composedAt: '2026-07-16T00:00:00.000Z',
+        } satisfies ProjectGraphComposition;
+      },
+    );
+    const scopedScenarios = new ScenariosService(
+      fixture.databases,
+      fixture.projects,
+      fixture.audit,
+      new EvidenceStateService(fixture.databases),
+      new ExactVectorIndex(fixture.databases),
+      { compose } as unknown as GraphCompositionService,
+    );
+    const scenarioId = randomUUID();
+    scopedScenarios.upsert(fixture.ids.projectId, scenarioId, runnableScenarioInput(fixture));
+    const frozen = scopedScenarios.freeze(scenarioId);
+
+    const snapshot = scopedScenarios.buildSnapshot(frozen);
+
+    expect(compose).toHaveBeenCalledWith(
+      fixture.ids.projectId,
+      expect.objectContaining({ approvedPolicyDeltaIds: [selectedDelta.id] }),
+    );
+    expect(snapshot.graphComposition?.approvedPolicyDeltaIds).toEqual([selectedDelta.id]);
+    expect(snapshot.sourceComposition?.approvedPolicyDeltaIds).toEqual([selectedDelta.id]);
+    expect(snapshot.sourceComposition?.approvedPolicyDeltaIds).not.toContain(unselectedDelta.id);
+    expect(snapshot.sourceComposition?.graphSnapshotHash).toBe(
+      snapshot.graphComposition?.snapshotHash,
+    );
+  });
 });
+
+function seedApprovedDeltaForDocument(
+  database: ReturnType<ApplicationSliceFixture['databases']['get']>,
+  projectId: string,
+  documentId: string,
+  stakeholderId: string,
+  obligationId: string,
+): PolicyDelta {
+  const row = readJsonRow<DocumentRecord>(
+    database,
+    'SELECT data_json FROM documents WHERE id = ?',
+    documentId,
+  )!;
+  const document = { ...row, role: 'focus_regulation' as const, roleDeclared: true };
+  database
+    .prepare('UPDATE documents SET data_json = ? WHERE id = ?')
+    .run(json(document), documentId);
+  const focus: FocusRegulation = {
+    id: randomUUID(),
+    projectId,
+    documentId,
+    baseline: baselineBinding(),
+    status: 'ready',
+    createdAt: '2026-07-16T00:00:00.000Z',
+    updatedAt: '2026-07-16T00:00:00.000Z',
+  };
+  database
+    .prepare(
+      `INSERT INTO focus_regulations(
+         id, project_id, document_id, status, data_json, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      focus.id,
+      projectId,
+      documentId,
+      focus.status,
+      json(focus),
+      focus.createdAt,
+      focus.updatedAt,
+    );
+  const passageId = randomUUID();
+  const candidate: CompilerCandidate = {
+    id: randomUUID(),
+    projectId,
+    passageId,
+    sourceAnchor: {
+      documentId,
+      page: null,
+      section: 'Pasal 1',
+      paragraph: 1,
+      startOffset: 0,
+      endOffset: 10,
+      excerpt: 'Wajib melapor.',
+    },
+    modality: 'obligation',
+    actorCandidate: 'Penyelenggara Sintetis',
+    action: 'melapor',
+    object: 'insiden',
+    trigger: null,
+    deadline: null,
+    frequency: null,
+    threshold: null,
+    exception: null,
+    sanctionOrConsequence: null,
+    sector: 'keuangan',
+    extractionConfidence: 0.9,
+    provenance: { kind: 'evidence', evidenceIds: [passageId] },
+    reviewStatus: 'accepted',
+    validationIssues: [],
+    reviewerNote: 'Approved fixture.',
+    materializedStakeholderId: stakeholderId,
+    materializedObligationId: obligationId,
+    extractionModelManifest: null,
+    extractionPromptManifest: null,
+    createdAt: focus.createdAt,
+    reviewedAt: focus.updatedAt,
+  };
+  database
+    .prepare(
+      `INSERT INTO passages(
+         id, project_id, document_id, ordinal, text, hierarchy_json, anchor_json
+       ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      passageId,
+      projectId,
+      documentId,
+      99,
+      candidate.sourceAnchor.excerpt,
+      json(['Pasal 1']),
+      json(candidate.sourceAnchor),
+    );
+  database
+    .prepare(
+      `INSERT INTO compiler_candidates(
+         id, project_id, passage_id, review_status, data_json, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      candidate.id,
+      projectId,
+      passageId,
+      candidate.reviewStatus,
+      json(candidate),
+      candidate.createdAt,
+      candidate.reviewedAt,
+    );
+  const delta: PolicyDelta = {
+    id: randomUUID(),
+    projectId,
+    focusRegulationId: focus.id,
+    documentId,
+    baseline: baselineBinding(),
+    candidateIds: [candidate.id],
+    reviewStatus: 'approved',
+    reviewerNote: 'Approved fixture.',
+    operations: [],
+    createdAt: focus.createdAt,
+    reviewedAt: focus.updatedAt,
+  };
+  database
+    .prepare(
+      `INSERT INTO policy_deltas(
+         id, project_id, focus_regulation_id, document_id, review_status,
+         data_json, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      delta.id,
+      projectId,
+      focus.id,
+      documentId,
+      delta.reviewStatus,
+      json(delta),
+      delta.createdAt,
+      delta.reviewedAt,
+    );
+  return delta;
+}
+
+function cloneFocusDocument(
+  database: ReturnType<ApplicationSliceFixture['databases']['get']>,
+  projectId: string,
+): DocumentRecord {
+  const source = readJsonRow<DocumentRecord>(
+    database,
+    'SELECT data_json FROM documents WHERE project_id = ? LIMIT 1',
+    projectId,
+  )!;
+  const document = {
+    ...source,
+    id: randomUUID(),
+    storedName: `${randomUUID()}.md`,
+    sha256: 'c'.repeat(64),
+    role: 'focus_regulation' as const,
+    roleDeclared: true,
+  };
+  database
+    .prepare(
+      `INSERT INTO documents(id, project_id, sha256, status, data_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      document.id,
+      projectId,
+      document.sha256,
+      document.status,
+      json(document),
+      '2026-07-16T00:00:00.000Z',
+      '2026-07-16T00:00:00.000Z',
+    );
+  return document;
+}
+
+function baselineBinding() {
+  return {
+    packId: 'baseline-fixture',
+    version: '1.0.0',
+    snapshotHash: 'b'.repeat(64),
+    boundAt: '2026-07-16T00:00:00.000Z',
+  };
+}

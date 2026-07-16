@@ -139,11 +139,21 @@ describe('ChatsService', () => {
 });
 
 function seedNonCandidatePassage(fixture: ApplicationSliceFixture): Passage {
+  const database = fixture.databases.get(fixture.ids.projectId);
+  const nextOrdinal = Number(
+    (
+      database
+        .prepare(
+          'SELECT COALESCE(MAX(ordinal), -1) + 1 AS ordinal FROM passages WHERE document_id = ?',
+        )
+        .get(fixture.ids.documentId) as { ordinal: number }
+    ).ordinal,
+  );
   const passage: Passage = {
     id: randomUUID(),
     projectId: fixture.ids.projectId,
     documentId: fixture.ids.documentId,
-    ordinal: 0,
+    ordinal: nextOrdinal,
     text: 'Ketentuan pendukung mewajibkan kesiapan log untuk pelaporan insiden.',
     hierarchy: ['Lampiran', 'Kesiapan operasional'],
     anchor: {
@@ -156,7 +166,6 @@ function seedNonCandidatePassage(fixture: ApplicationSliceFixture): Passage {
       excerpt: 'Ketentuan pendukung mewajibkan kesiapan log untuk pelaporan insiden.',
     },
   };
-  const database = fixture.databases.get(fixture.ids.projectId);
   database
     .prepare(
       `INSERT INTO passages(
