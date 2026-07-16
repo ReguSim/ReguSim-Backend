@@ -6,11 +6,13 @@ Repository ini merupakan implementasi clean-room yang independen. Source code, p
 
 ## Status dan batas produk
 
-Core MVP backend telah mengimplementasikan document intake PDF/TXT/MD, regulatory compiler dengan analyst review, hybrid retrieval, evidence snapshot, stakeholder model, deterministic discrete-event simulation, Monte Carlo dan sensitivity analysis, RIA, entity chat persisten, audit trail, export, serta backup/restore.
+Core MVP backend telah mengimplementasikan baseline context pack versioned, automatic project binding, document intake PDF/TXT/MD dengan role yang eksplisit, regulatory compiler dengan analyst review, graph change set, policy delta, hybrid retrieval, evidence snapshot, stakeholder model, deterministic discrete-event simulation, Monte Carlo dan sensitivity analysis, RIA, entity chat persisten, audit trail, export, serta backup/restore.
+
+Baseline starter membawa graph template dan evidence passage ber-confidence rendah yang langsung dapat dicari secara lexical sebelum user mengunggah dokumen. Baseline ini **bukan corpus regulasi nasional lengkap**, bukan nasihat hukum, dan tidak boleh diperlakukan sebagai klaim substantif tentang aturan tertentu. Context pack institusi tetap harus dikurasi, diberi provenance, divalidasi domain expert, dan diterbitkan sebagai versi immutable sebelum penggunaan pilot.
 
 ReguSim adalah alat scenario exploration, bukan sistem prediksi perilaku masyarakat, pemberi keputusan hukum, atau pengganti regulatory impact assessment, konsultasi publik, domain expert, dan keputusan manusia. Build atau automated test yang lulus juga belum membuktikan bahwa aplikasi desktop telah ditandatangani, lolos review legal/domain, atau siap dipakai di production.
 
-Snapshot verifikasi 14 Juli 2026 mencatat ESLint, TypeScript, 32 test files/140 tests, production build, loopback startup smoke, dan integrasi HTTP frontend–backend lulus. Bukti dan gate yang masih terbuka dicatat di [MVP acceptance matrix](docs/quality/MVP_ACCEPTANCE_MATRIX.md) dan [release gate](docs/governance/RELEASE_GATE.md).
+Snapshot verifikasi 16 Juli 2026 mencatat backend 41 file/174 test, build dan production smoke; frontend 30/30 unit test, production build, demo E2E, serta real baseline-first E2E sampai manifest simulasi. Ini bukti development, bukan packaged-desktop atau domain/pilot sign-off. Detailnya ada di [verification record 16 July](docs/quality/VERIFICATION_2026-07-16.md), [MVP acceptance matrix](docs/quality/MVP_ACCEPTANCE_MATRIX.md), dan [release gate](docs/governance/RELEASE_GATE.md).
 
 ## Arsitektur ringkas
 
@@ -19,16 +21,29 @@ React/Tauri
     │ HTTP loopback + session token
     ▼
 NestJS + Fastify
-    ├── document intake dan regulatory compiler
-    ├── lexical/semantic retrieval dan evidence snapshot
-    ├── stakeholder, relationship, obligation, dan assumption model
+    ├── versioned baseline context pack dan project binding
+    ├── streaming document intake dan resumable ingestion checkpoint
+    ├── context change set, focus regulation, dan reviewed policy delta
+    ├── FTS5 + persistent IVF-flat ANN dan evidence snapshot
+    ├── composed graph, provenance, stakeholder, obligation, dan assumption model
     ├── deterministic state machine + discrete-event simulation
-    ├── Monte Carlo, sensitivity, trace, dan RIA
+    ├── Monte Carlo, sensitivity, compact/regenerable trace, dan RIA
     ├── entity chat berbasis evidence/trace
     └── project SQLite, audit, export, diagnostics, dan recovery
 ```
 
 LLM lokal berada di luar simulation hot loop. Model membantu ekstraksi terstruktur dan penjelasan; state transition, event propagation, sampling, replay, serta aggregation tetap dijalankan oleh engine deterministik dan dapat ditelusuri.
+
+## Flow baseline-first
+
+1. Saat project dibuat, backend langsung mem-pin `pack_id`, versi, dan snapshot hash baseline yang immutable.
+2. Graph baseline dan evidence lexical dapat dipakai sebelum ada dokumen project. Semantic ANN baseline dibangun secara lazy ketika model embedding dengan digest terverifikasi tersedia.
+3. Dokumen tambahan ber-role `context` hanya menghasilkan graph change set; tidak ada mutasi graph sebelum analyst menyetujui proposal.
+4. User cukup mengunggah regulasi baru sebagai `focus_regulation`. Compiler membentuk policy delta eksplisit terhadap baseline terikat.
+5. Simulation hanya dapat dibekukan setelah focus regulation siap dan policy delta disetujui. Manifest menyimpan baseline, approved overlay, approved delta, source selection, graph snapshot hash, model, parameter, dan seed.
+6. ReguSim mengeksplorasi satu skenario reproducible; keputusan hukum dan kebijakan tetap pada manusia.
+
+Project lama yang belum mempunyai role dokumen tetap dapat dibuka dengan warning kompatibilitas. Flow baru tidak meminta user mengunggah regulasi lama untuk membangun graph dari nol.
 
 ## Prasyarat
 
@@ -83,14 +98,14 @@ $env:REGUSIM_DATA_DIR = (Join-Path $PWD 'runtime-data')
 
 Default berikut sudah aman untuk development lokal dan tidak perlu diatur bila tidak diubah:
 
-| Variable | Default/aturan |
-| --- | --- |
-| `REGUSIM_HOST` | Selalu `127.0.0.1`; binding non-loopback ditolak. |
-| `REGUSIM_PORT` | `43123`, valid pada rentang `1024..65535`. |
-| `REGUSIM_DATA_DIR` | `./runtime-data`. |
+| Variable                  | Default/aturan                                              |
+| ------------------------- | ----------------------------------------------------------- |
+| `REGUSIM_HOST`            | Selalu `127.0.0.1`; binding non-loopback ditolak.           |
+| `REGUSIM_PORT`            | `43123`, valid pada rentang `1024..65535`.                  |
+| `REGUSIM_DATA_DIR`        | `./runtime-data`.                                           |
 | `REGUSIM_ALLOWED_ORIGINS` | Exact origin Vite dan Tauri lokal; wildcard tidak diterima. |
-| `REGUSIM_MAX_FILE_BYTES` | 50 MiB, dapat dikonfigurasi hingga 250 MiB. |
-| `REGUSIM_OLLAMA_URL` | `http://127.0.0.1:11434`; URL non-loopback ditolak. |
+| `REGUSIM_MAX_FILE_BYTES`  | 50 MiB, dapat dikonfigurasi hingga 250 MiB.                 |
+| `REGUSIM_OLLAMA_URL`      | `http://127.0.0.1:11434`; URL non-loopback ditolak.         |
 
 `REGUSIM_LOCAL_TOKEN` minimal 16 karakter dan hanya untuk browser development/test. Production memakai `REGUSIM_SESSION_TOKEN` acak minimal 32 karakter yang disuntikkan secara ephemeral oleh bootstrap Tauri; token ini bukan akun, login, atau RBAC.
 
@@ -207,8 +222,11 @@ Default origin frontend adalah `http://127.0.0.1:1420`. Jika port atau origin di
 ## Data dan keamanan lokal
 
 - Backend hanya bind ke loopback `127.0.0.1`.
-- Project, evidence, simulation, transcript, report, chat, dan audit disimpan secara lokal di bawah `REGUSIM_DATA_DIR`.
+- Registry context pack, project, evidence, vector index, simulation, transcript, report, chat, dan audit disimpan secara lokal di bawah `REGUSIM_DATA_DIR`.
 - Persistence memakai SQLite dengan integrity, migration, backup, serta process lock; jangan membuka data directory yang sama dari dua instance backend.
+- Embedding disimpan sebagai Float32 BLOB pada index SQLite persistent yang dipisahkan berdasarkan namespace context-pack/project, digest model, dan dimensi. Query normal tidak memindai array embedding JSON lama.
+- Multipart upload ditulis secara streaming ke staging, di-hash saat masuk, lalu dipindahkan secara atomik ke immutable source. Import passage/FTS dapat dilanjutkan dari checkpoint setelah restart.
+- Semua run menyimpan summary aggregate-ready; full trace dipertahankan untuk deterministic sample, outlier, atau debug dan run lain diregenerasi hanya setelah snapshot/manifest hash terverifikasi.
 - Telemetry dinonaktifkan. Ollama juga dibatasi ke URL HTTP loopback.
 - Export, backup, dan diagnostics dapat berisi data sensitif; ikuti kebijakan retention, consent, redaction, dan akses institusi.
 - Jangan commit isi `runtime-data/` atau membagikan token development sebagai credential production.

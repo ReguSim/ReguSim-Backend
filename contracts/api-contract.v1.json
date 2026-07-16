@@ -19,6 +19,13 @@
     { "method": "GET", "path": "/api-contract", "auth": false, "response": "ApiContract" },
     { "method": "GET", "path": "/projects", "auth": true, "response": "ProjectSummary[]" },
     { "method": "POST", "path": "/projects", "auth": true, "response": "ProjectSummary" },
+    { "method": "GET", "path": "/context-packs", "auth": true, "response": "ContextPackSummary[]" },
+    {
+      "method": "GET",
+      "path": "/context-packs/:packId/versions",
+      "auth": true,
+      "response": "ContextPackVersion[]"
+    },
     {
       "method": "GET",
       "path": "/projects/:projectId/workspace",
@@ -44,9 +51,48 @@
       "response": "DeletionReceipt"
     },
     {
+      "method": "GET",
+      "path": "/projects/:projectId/graph",
+      "auth": true,
+      "response": "ProjectGraphComposition"
+    },
+    {
+      "method": "GET",
+      "path": "/projects/:projectId/graph-change-sets",
+      "auth": true,
+      "response": "GraphChangeSet[]"
+    },
+    {
+      "method": "PATCH",
+      "path": "/projects/:projectId/graph-change-sets/:changeSetId/review",
+      "auth": true,
+      "request": "GraphProposalReviewRequest",
+      "response": "GraphChangeSet"
+    },
+    {
+      "method": "GET",
+      "path": "/projects/:projectId/focus-regulations",
+      "auth": true,
+      "response": "FocusRegulation[]"
+    },
+    {
+      "method": "GET",
+      "path": "/projects/:projectId/policy-deltas",
+      "auth": true,
+      "response": "PolicyDelta[]"
+    },
+    {
+      "method": "PATCH",
+      "path": "/projects/:projectId/policy-deltas/:policyDeltaId/review",
+      "auth": true,
+      "request": "GraphProposalReviewRequest",
+      "response": "PolicyDelta"
+    },
+    {
       "method": "POST",
       "path": "/projects/:projectId/documents",
       "auth": true,
+      "request": "multipart files + manifest.documents[].role (context|focus_regulation)",
       "response": "DocumentImportBatchResponse"
     },
     {
@@ -197,6 +243,12 @@
     },
     {
       "method": "POST",
+      "path": "/simulations/:simulationId/traces/:runIndex/regenerate",
+      "auth": true,
+      "response": "SimulationRunTrace"
+    },
+    {
+      "method": "POST",
       "path": "/simulations/:simulationId/reports",
       "auth": true,
       "request": "ReportRequest",
@@ -286,6 +338,12 @@
     "All authenticated responses use the versioned envelope.",
     "Source anchors include documentId, page, section, paragraph, offsets, and excerpt.",
     "Entity-chat messages embed resolvable passage anchors and keep simulation trace references separate from regulatory evidence IDs.",
+    "Each project pins an immutable baseline context-pack version and snapshot hash when it is created or first migrated.",
+    "Role-aware context documents only enter the composed graph through approved change sets; focus regulations only enter through approved policy deltas.",
+    "Simulation manifests pin baseline, approved overlays, approved policy delta, source selection, graph snapshot hash, model settings, and seed.",
+    "Baseline evidence is available before project upload; the bundled starter is labeled template-only and is not a validated national regulatory corpus.",
+    "Normal semantic retrieval uses persistent Float32 ANN indexes and does not scan legacy JSON embeddings.",
+    "Absent full traces may be regenerated only after snapshot and manifest hash verification succeeds.",
     "Simulation never mutates a frozen scenario or evidence snapshot.",
     "LLM output never changes computed state or aggregate results.",
     "Backup, export, and diagnostics use different response types.",
