@@ -19,6 +19,7 @@ import type {
   Distribution,
   Stakeholder,
   StakeholderObligation,
+  SimulationSourceComposition,
 } from '../domain/model';
 import type { RetrievalQueryInput } from '../retrieval/retrieval-query';
 import type { EmbeddingIndexResponse, HybridRetrievalResponse } from '../retrieval/retrieval.types';
@@ -240,6 +241,8 @@ export interface SimulationRunSummaryResponse {
   complete: boolean;
   truncatedReason: string | null;
   manifestHash: string;
+  traceAvailability: 'persisted' | 'regenerable';
+  traceRetentionReason: 'deterministic_sample' | 'outlier' | 'debug' | 'legacy_full' | null;
 }
 
 export interface SimulationTimelineEntryResponse {
@@ -282,9 +285,13 @@ export interface SimulationResultsResponse extends SimulationBatchResponse {
   timeline: SimulationTimelineEntryResponse[];
   traces: {
     availableRunCount: number;
+    persistedFullTraceCount: number;
+    regenerableRunCount: number;
+    retentionPolicy: 'sampled_outlier_debug';
     runs: SimulationRunSummaryResponse[];
     outlierRuns: SimulationRunSummaryResponse[];
     traceEndpointTemplate: string;
+    debugPersistenceEndpointTemplate: string;
   };
   assumptions: SimulationAssumptionResponse[];
   limitations: string[];
@@ -308,6 +315,8 @@ export interface SimulationManifestResponse {
   seedBase: number;
   locale: string;
   timezone: string;
+  /** Missing only for simulation batches persisted before the context-pack migration. */
+  sourceComposition?: SimulationSourceComposition;
 }
 
 export interface ReportResponse {
@@ -354,6 +363,11 @@ export interface StructuredReportResponse {
     stateDistribution: Record<ObligationState, number>;
     bottlenecks: Array<{ key: string; frequency: number }>;
     sensitivity: SensitivityAnalysis;
+    traceRetention: {
+      policy: 'sampled_outlier_debug';
+      persistedFullTraceCount: number;
+      regenerableRunCount: number;
+    };
   };
   reactions: SimulationStakeholderReactionResponse[];
   assumptions: SimulationAssumptionResponse[];

@@ -1,9 +1,13 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import type { Passage } from '../domain/model';
 import { DatabaseManagerService } from '../persistence/database-manager.service';
 import { json, readJsonRows, transaction } from '../persistence/json-store';
 import type { EmbeddingManifest } from './embedding-provider';
+import {
+  PersistentVectorIndexService,
+  projectVectorNamespace,
+} from './persistent-vector-index.service';
 
 export interface PassageEmbeddingRecord {
   id: string;
@@ -39,7 +43,10 @@ export interface EmbeddingCoverageResult {
 
 @Injectable()
 export class ExactVectorIndex {
-  constructor(private readonly databases: DatabaseManagerService) {}
+  constructor(
+    private readonly databases: DatabaseManagerService,
+    @Optional() private readonly persistent?: PersistentVectorIndexService,
+  ) {}
 
   records(projectId: string, manifest: EmbeddingManifest): PassageEmbeddingRecord[] {
     return readJsonRows<PassageEmbeddingRecord>(
@@ -71,6 +78,13 @@ export class ExactVectorIndex {
       .prepare(`SELECT id, text FROM passages WHERE project_id = ? AND id IN (${placeholders})`)
       .all(projectId, ...requested) as unknown as Array<{ id: string; text: string }>;
     const textHashes = new Map(passageRows.map((passage) => [passage.id, sha256(passage.text)]));
+    const persistentCoverage = this.persistent?.coverageForPassages(
+      projectVectorNamespace(projectId),
+      requested,
+      requiredManifest,
+      textHashes,
+    );
+    if (persistentCoverage?.complete) return persistentCoverage;
     const requestedSet = new Set(requested);
     const allRecords = readJsonRows<PassageEmbeddingRecord>(
       database,
@@ -119,7 +133,11 @@ export class ExactVectorIndex {
       (left, right) =>
         right.passageIds.size - left.passageIds.size || right.newest.localeCompare(left.newest),
     )[0];
-    const coveredPassageIds = best ? [...best.passageIds].sort() : [];
+    const legacyCovered = best ? [...best.passageIds].sort() : [];
+    const coveredPassageIds =
+      persistentCoverage && persistentCoverage.coveredPassageIds.length > legacyCovered.length
+        ? persistentCoverage.coveredPassageIds
+        : legacyCovered;
     return {
       complete: false,
       manifest: null,
@@ -127,7 +145,7 @@ export class ExactVectorIndex {
       missingPassageIds: requested.filter((passageId) => !coveredPassageIds.includes(passageId)),
       reason: requiredManifest
         ? 'required_embedding_manifest_not_fully_covered'
-        : allRecords.length > 0
+        : allRecords.length > 0 || Boolean(persistentCoverage)
           ? 'no_single_embedding_manifest_covers_all_evidence'
           : 'no_validated_embedding_records',
     };
@@ -178,11 +196,18 @@ export class ExactVectorIndex {
     manifest: EmbeddingManifest,
   ): Set<string> {
     const textHashes = new Map(passages.map((passage) => [passage.id, sha256(passage.text)]));
-    return new Set(
+    const persistent = this.persistent?.unchangedPassageIds(
+      projectVectorNamespace(projectId),
+      manifest,
+      textHashes,
+    );
+    const unchanged = new Set(
       this.records(projectId, manifest)
         .filter((record) => textHashes.get(record.passageId) === record.textSha256)
         .map((record) => record.passageId),
     );
+    for (const passageId of persistent ?? []) unchanged.add(passageId);
+    return unchanged;
   }
 
   rank(

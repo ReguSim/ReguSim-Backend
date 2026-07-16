@@ -1,4 +1,5 @@
 import type { CompilerCandidate, DocumentRecord, Passage } from '../domain/model';
+import type { BaselineEvidenceRecord } from '../persistence/context-pack-registry.service';
 import type { EmbeddingManifest } from './embedding-provider';
 import type { RelationshipExpansion } from './relationship-expander';
 
@@ -8,6 +9,7 @@ export type RetrievalDegradationCode =
   | 'SEMANTIC_DISABLED'
   | 'SEMANTIC_NOT_CONFIGURED'
   | 'SEMANTIC_INDEX_EMPTY'
+  | 'SEMANTIC_INDEX_BUILDING'
   | 'SEMANTIC_UNAVAILABLE'
   | 'EMBEDDING_MANIFEST_UNVERIFIED'
   | 'EMBEDDING_MANIFEST_MISMATCH'
@@ -22,8 +24,10 @@ export interface RetrievalDegradation {
 export type NoAnswerReason = 'EMPTY_QUERY' | 'NO_ELIGIBLE_PASSAGES' | 'EVIDENCE_INSUFFICIENT';
 
 export interface EvidenceRetrievalHit {
+  origin: 'baseline' | 'project';
   passage: Passage;
   document: DocumentRecord;
+  baselineEvidence: BaselineEvidenceRecord | null;
   candidateIds: string[];
   scores: {
     rrf: number;
@@ -63,8 +67,10 @@ export interface EmbeddingIndexResponse {
 }
 
 export interface EligibleEvidence {
+  origin: 'baseline' | 'project';
   passage: Passage;
   document: DocumentRecord;
+  baselineEvidence: BaselineEvidenceRecord | null;
   candidates: CompilerCandidate[];
   matchedStakeholderIds: string[];
 }

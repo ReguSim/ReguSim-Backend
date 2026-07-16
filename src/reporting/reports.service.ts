@@ -129,7 +129,6 @@ export class ReportsService {
     action: string,
   ): Promise<ReportResponse> {
     const snapshot = this.simulations.getSnapshot(results.id);
-    await this.retrieval.indexProject(results.projectId);
     const retrieved = await this.retrieval.search(results.projectId, {
       text: `${snapshot.scenario.policyObjective} ${snapshot.obligations
         .map((obligation) => obligation.action)
@@ -618,6 +617,11 @@ function buildClaims(
     'DERIVED',
     `Evidence appendix memuat ${results.manifest.documentHashes.length} hash dokumen dan ${results.completedRuns}/${results.runCount} run selesai; passage yang dipakai claim ditautkan melalui evidence index.`,
   );
+  add(
+    ['evidence-manifest', 'limitations'],
+    'DERIVED',
+    `Trace retention menyimpan ${results.traces.persistedFullTraceCount} full trace dan ${results.traces.regenerableRunCount} aggregate-ready summary yang dapat diregenerasi secara deterministik setelah verifikasi snapshot, seed, dan manifest hash.`,
+  );
 
   if (snapshot.ruleSet.status === 'draft') {
     add(
@@ -734,6 +738,11 @@ function buildStructuredReport(
       stateDistribution: structuredClone(results.stateDistribution),
       bottlenecks: structuredClone(results.drivers.bottlenecks),
       sensitivity: structuredClone(results.drivers.sensitivity),
+      traceRetention: {
+        policy: results.traces.retentionPolicy,
+        persistedFullTraceCount: results.traces.persistedFullTraceCount,
+        regenerableRunCount: results.traces.regenerableRunCount,
+      },
     },
     reactions: structuredClone(results.reactions),
     assumptions: structuredClone(results.assumptions),
@@ -783,6 +792,7 @@ function renderMarkdown(
     `- Run selesai: ${report.metrics.completedRuns}/${report.metrics.runCount}`,
     `- Evidence snapshot: \`${report.manifest.evidenceSnapshotVersion}\``,
     `- Retrieval: ${retrieval.status}`,
+    `- Full trace tersimpan: ${report.metrics.traceRetention.persistedFullTraceCount}; regenerable summary: ${report.metrics.traceRetention.regenerableRunCount}`,
     '',
   ];
   for (const section of report.sections) {

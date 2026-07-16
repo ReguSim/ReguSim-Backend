@@ -10,10 +10,17 @@ import type {
   Distribution,
   ObligationState,
   Provenance,
-  SimulationRunResult,
   SimulationSnapshot,
   Stakeholder,
 } from '../domain/model';
+import {
+  isCompactSimulationRun,
+  runEventCount,
+  runTransitionCount,
+  type StoredSimulationRun,
+  type TraceRetentionReason,
+  transitionEvidenceForAssignment,
+} from './simulation-run-storage';
 
 const STATE_ORDER: ObligationState[] = [
   'not_assessed',
@@ -31,7 +38,8 @@ const STATE_ORDER: ObligationState[] = [
 export function buildSimulationResults(
   batch: SimulationBatchResponse,
   snapshot: SimulationSnapshot,
-  runs: SimulationRunResult[],
+  runs: StoredSimulationRun[],
+  traceRetentionByRun: ReadonlyMap<number, TraceRetentionReason | 'legacy_full'> = new Map(),
 ): SimulationResultsResponse {
   if (!batch.aggregate) {
     throw new Error('Aggregate hasil simulasi tidak tersedia.');
@@ -39,7 +47,12 @@ export function buildSimulationResults(
   const aggregate = structuredClone(batch.aggregate);
   const orderedRuns = [...runs].sort((left, right) => left.runIndex - right.runIndex);
   const obligations = buildObligationResults(snapshot, orderedRuns, aggregate.assignments);
-  const summaries = orderedRuns.map(summarizeRun);
+  const summaries = orderedRuns.map((run) =>
+    summarizeRun(
+      run,
+      traceRetentionByRun.get(run.runIndex) ?? (isCompactSimulationRun(run) ? null : 'legacy_full'),
+    ),
+  );
   const outlierIndices = new Set(aggregate.outlierRunIndices);
   const reactions = buildReactions(
     snapshot,
@@ -72,19 +85,25 @@ export function buildSimulationResults(
       .sort((left, right) => left.day - right.day || left.eventId.localeCompare(right.eventId)),
     traces: {
       availableRunCount: summaries.length,
+      persistedFullTraceCount: summaries.filter((run) => run.traceAvailability === 'persisted')
+        .length,
+      regenerableRunCount: summaries.filter((run) => run.traceAvailability === 'regenerable')
+        .length,
+      retentionPolicy: 'sampled_outlier_debug',
       runs: summaries,
       outlierRuns: summaries.filter((run) => outlierIndices.has(run.runIndex)),
       traceEndpointTemplate: `/simulations/${batch.id}/traces?runIndex={runIndex}`,
+      debugPersistenceEndpointTemplate: `/simulations/${batch.id}/traces/{runIndex}/regenerate`,
     },
     assumptions: snapshotAssumptions(snapshot),
-    limitations: buildLimitations(batch, snapshot),
+    limitations: buildLimitations(batch, snapshot, orderedRuns.some(isCompactSimulationRun)),
     generatedAt: aggregate.generatedAt,
   };
 }
 
 function buildObligationResults(
   snapshot: SimulationSnapshot,
-  runs: SimulationRunResult[],
+  runs: StoredSimulationRun[],
   aggregates: NonNullable<SimulationBatchResponse['aggregate']>['assignments'],
 ): SimulationAssignmentResultResponse[] {
   const stakeholders = new Map(snapshot.stakeholders.map((entry) => [entry.id, entry]));
@@ -100,13 +119,12 @@ function buildObligationResults(
       STATE_ORDER[0]!,
     );
     const transitionEvidence = runs.flatMap((run) =>
-      run.transitions
-        .filter(
-          (transition) =>
-            transition.stakeholderId === aggregate.stakeholderId &&
-            transition.obligationId === aggregate.obligationId,
-        )
-        .flatMap((transition) => transition.evidenceIds),
+      transitionEvidenceForAssignment(
+        run,
+        aggregate.assignmentId,
+        aggregate.stakeholderId,
+        aggregate.obligationId,
+      ),
     );
     const eventEvidence = snapshot.scenario.events
       .filter(
@@ -142,7 +160,7 @@ function buildObligationResults(
 }
 
 export function summarizeTimeToCompliantDays(
-  runs: SimulationRunResult[],
+  runs: StoredSimulationRun[],
   assignmentId: string,
 ): SimulationAssignmentResultResponse['timeToCompliantDays'] {
   const observed = runs
@@ -319,7 +337,10 @@ function recordSnapshotAssumption(
   });
 }
 
-function summarizeRun(run: SimulationRunResult): SimulationRunSummaryResponse {
+function summarizeRun(
+  run: StoredSimulationRun,
+  retentionReason: TraceRetentionReason | 'legacy_full' | null,
+): SimulationRunSummaryResponse {
   const states = Object.values(run.finalStates);
   return {
     runIndex: run.runIndex,
@@ -328,12 +349,14 @@ function summarizeRun(run: SimulationRunResult): SimulationRunSummaryResponse {
     nonCompliantCount: states.filter((state) => state === 'non_compliant').length,
     compliantOrExemptCount: states.filter((state) => state === 'compliant' || state === 'exempt')
       .length,
-    transitionCount: run.transitions.length,
-    eventCount: run.events.length,
+    transitionCount: runTransitionCount(run),
+    eventCount: runEventCount(run),
     processedEventCount: run.processedEventCount,
     complete: run.complete,
     truncatedReason: run.truncatedReason,
     manifestHash: run.manifestHash,
+    traceAvailability: retentionReason === null ? 'regenerable' : 'persisted',
+    traceRetentionReason: retentionReason,
   };
 }
 
@@ -348,7 +371,11 @@ function overallStateDistribution(
   ) as Record<ObligationState, number>;
 }
 
-function buildLimitations(batch: SimulationBatchResponse, snapshot: SimulationSnapshot): string[] {
+function buildLimitations(
+  batch: SimulationBatchResponse,
+  snapshot: SimulationSnapshot,
+  compactTraceRetention: boolean,
+): string[] {
   const aggregate = batch.aggregate!;
   const limitations = [
     'Hasil adalah scenario exploration di dalam model, bukan causal prediction atau representasi perilaku masyarakat nyata.',
@@ -376,6 +403,11 @@ function buildLimitations(batch: SimulationBatchResponse, snapshot: SimulationSn
   if (!aggregate.sensitivity.complete) {
     limitations.push(
       'Sensitivity analysis tidak selesai; ranking driver tidak boleh dianggap stabil.',
+    );
+  }
+  if (compactTraceRetention) {
+    limitations.push(
+      'Full trace disimpan hanya untuk deterministic sample, outlier, atau debug; run lain menyimpan summary aggregate-ready dan dapat diregenerasi dari snapshot serta seed setelah verifikasi hash.',
     );
   }
   return limitations;

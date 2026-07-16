@@ -105,7 +105,13 @@ export class CompilerService {
     );
   }
 
-  review(projectId: string, candidateId: string, input: ReviewCandidateInput): CompilerCandidate {
+  review(
+    projectId: string,
+    candidateId: string,
+    input: ReviewCandidateInput,
+    reviewOrigin: 'legacy' | 'graph_proposal' = 'legacy',
+    transactionMode: 'self' | 'caller' = 'self',
+  ): CompilerCandidate {
     this.projects.assertMutable(projectId);
     const database = this.databases.get(projectId);
     const current = readJsonRow<CompilerCandidate>(
@@ -125,6 +131,14 @@ export class CompilerService {
         code: 'CANDIDATE_ALREADY_REVIEWED',
         message:
           'Candidate sudah direview. Ubah model domain hasil materialisasi jika perlu revisi.',
+      });
+    }
+    const baselineBound = this.projects.get(projectId).baselineBinding !== undefined;
+    if (baselineBound && reviewOrigin !== 'graph_proposal') {
+      throw new ConflictException({
+        code: 'GRAPH_PROPOSAL_REVIEW_REQUIRED',
+        message:
+          'Candidate pada project baseline wajib direview melalui graph change set atau policy delta.',
       });
     }
     const editedFields = candidateEdits(current, input);
@@ -158,7 +172,7 @@ export class CompilerService {
       });
     }
 
-    const updated = transaction(database, () => {
+    const persist = () => {
       const materialized =
         input.reviewStatus === 'accepted' ? this.materialize(database, edited) : edited;
       database
@@ -167,7 +181,8 @@ export class CompilerService {
         )
         .run(materialized.reviewStatus, json(materialized), materialized.reviewedAt, candidateId);
       return materialized;
-    });
+    };
+    const updated = transactionMode === 'caller' ? persist() : transaction(database, persist);
     this.audit.append(projectId, {
       action: `compiler_candidate.${input.reviewStatus}`,
       objectType: 'compiler_candidate',

@@ -1,11 +1,17 @@
-import { BadRequestException, Inject, Injectable } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, Optional } from '@nestjs/common';
+import { createHash } from 'node:crypto';
 import type {
+  BaselineBinding,
   CompilerCandidate,
   DocumentRecord,
   Passage,
   Relationship,
   Stakeholder,
 } from '../domain/model';
+import {
+  type BaselineEvidenceRecord,
+  ContextPackRegistryService,
+} from '../persistence/context-pack-registry.service';
 import { DatabaseManagerService } from '../persistence/database-manager.service';
 import { readJsonRows } from '../persistence/json-store';
 import { ProjectsService } from '../projects/projects.service';
@@ -16,6 +22,11 @@ import {
   EmbeddingProviderError,
 } from './embedding-provider';
 import { ExactVectorIndex } from './exact-vector-index';
+import {
+  contextPackVectorNamespace,
+  PersistentVectorIndexService,
+  projectVectorNamespace,
+} from './persistent-vector-index.service';
 import { expandStakeholders, type RelationshipExpansion } from './relationship-expander';
 import {
   retrievalQuerySchema,
@@ -57,15 +68,19 @@ interface SemanticMatch {
 
 @Injectable()
 export class RetrievalService {
+  private readonly legacyMigrationInFlight = new Map<string, Promise<void>>();
+
   constructor(
     private readonly databases: DatabaseManagerService,
     private readonly projects: ProjectsService,
     private readonly vectorIndex: ExactVectorIndex,
     @Inject(EMBEDDING_PROVIDER) private readonly embeddingProvider: EmbeddingProvider,
+    @Optional() private readonly persistentVectorIndex?: PersistentVectorIndexService,
+    @Optional() private readonly contextPacks?: ContextPackRegistryService,
   ) {}
 
   async indexProject(projectId: string, passageIds?: string[]): Promise<EmbeddingIndexResponse> {
-    this.projects.get(projectId);
+    const project = this.projects.get(projectId);
     if (!this.embeddingProvider.isConfigured()) {
       return {
         status: 'degraded',
@@ -96,47 +111,149 @@ export class RetrievalService {
         degradations: [degradation('EMBEDDING_MANIFEST_UNVERIFIED')],
       };
     }
+    const degradations: RetrievalDegradation[] = [];
+    const baselineIndex = await this.indexBaseline(project.baselineBinding, manifest, degradations);
     const selectedIds = passageIds ? new Set(passageIds) : null;
     const passages = this.loadPassages(projectId).filter(
       (passage) => !selectedIds || selectedIds.has(passage.id),
     );
     if (passages.length === 0) {
       return {
-        status: 'no_passages',
-        indexed: 0,
-        skippedUnchanged: 0,
+        status:
+          baselineIndex.available && degradations.length === 0
+            ? 'completed'
+            : degradations.length > 0
+              ? 'degraded'
+              : 'no_passages',
+        indexed: baselineIndex.indexed,
+        skippedUnchanged: baselineIndex.skippedUnchanged,
         manifest,
-        degradations: [],
+        degradations: uniqueDegradations(degradations),
       };
     }
-    const unchanged = this.vectorIndex.unchangedPassageIds(projectId, passages, manifest);
+    const namespace = projectVectorNamespace(projectId);
+    const passageHashes = new Map(passages.map((passage) => [passage.id, sha256(passage.text)]));
+    let migratedLegacy = 0;
+    if (this.persistentVectorIndex) {
+      const existingStats = this.persistentVectorIndex.stats(namespace, manifest);
+      const migrationComplete = existingStats
+        ? this.persistentVectorIndex.legacyJsonMigrationComplete(
+            namespace,
+            manifest,
+            existingStats.dimension,
+          )
+        : false;
+      const legacyRecords = migrationComplete
+        ? []
+        : this.vectorIndex
+            .records(projectId, manifest)
+            .filter((record) => passageHashes.get(record.passageId) === record.textSha256);
+      if (!migrationComplete && legacyRecords.length > 0) {
+        const legacyDimension = legacyRecords[0]!.dimension;
+        if (legacyRecords.some((record) => record.dimension !== legacyDimension)) {
+          degradations.push(degradation('EMBEDDING_DIMENSION_MISMATCH'));
+        }
+        const compatible = legacyRecords.filter((record) => record.dimension === legacyDimension);
+        this.persistentVectorIndex.upsert(
+          namespace,
+          manifest,
+          compatible.map((record) => ({
+            passageId: record.passageId,
+            documentId: record.documentId,
+            textSha256: record.textSha256,
+            vector: record.vector,
+            metadata: { migratedFrom: 'project.sqlite/artifacts' },
+          })),
+        );
+        migratedLegacy = compatible.length;
+        this.persistentVectorIndex.markLegacyJsonMigrationComplete(
+          namespace,
+          manifest,
+          legacyDimension,
+          migratedLegacy,
+        );
+      } else if (!migrationComplete && existingStats) {
+        this.persistentVectorIndex.markLegacyJsonMigrationComplete(
+          namespace,
+          manifest,
+          existingStats.dimension,
+          0,
+        );
+      }
+    }
+    const unchanged = this.persistentVectorIndex
+      ? this.persistentVectorIndex.unchangedPassageIds(namespace, manifest, passageHashes)
+      : this.vectorIndex.unchangedPassageIds(projectId, passages, manifest);
     const pending = passages.filter((passage) => !unchanged.has(passage.id));
-    let indexed = 0;
-    const degradations: RetrievalDegradation[] = [];
+    let indexed = baselineIndex.indexed;
+    let indexedDimension: number | null = null;
     for (const batch of chunks(pending, 32)) {
       try {
         const embeddings = await this.embeddingProvider.embed(
           batch.map((passage) => passage.text),
           manifest,
         );
-        this.vectorIndex.upsert(projectId, batch, manifest, embeddings);
+        if (this.persistentVectorIndex) {
+          indexedDimension = embeddings[0]?.length ?? indexedDimension;
+          this.persistentVectorIndex.upsert(
+            namespace,
+            manifest,
+            batch.map((passage, index) => ({
+              passageId: passage.id,
+              documentId: passage.documentId,
+              textSha256: passageHashes.get(passage.id)!,
+              vector: embeddings[index]!,
+              metadata: { projectId, ordinal: passage.ordinal },
+            })),
+          );
+        } else {
+          // Compatibility path for older test harnesses and pre-migration runtimes.
+          this.vectorIndex.upsert(projectId, batch, manifest, embeddings);
+        }
         indexed += batch.length;
       } catch (error) {
         degradations.push(embeddingFailure(error));
         break;
       }
     }
+    if (this.persistentVectorIndex && indexedDimension !== null) {
+      const migrationAlreadyMarked = this.persistentVectorIndex.legacyJsonMigrationComplete(
+        namespace,
+        manifest,
+        indexedDimension,
+      );
+      if (!migrationAlreadyMarked) {
+        this.persistentVectorIndex.markLegacyJsonMigrationComplete(
+          namespace,
+          manifest,
+          indexedDimension,
+          migratedLegacy,
+        );
+      }
+    }
+    const projectIndexDirty =
+      this.persistentVectorIndex?.stats(namespace, manifest)?.status === 'dirty';
+    if (
+      this.persistentVectorIndex &&
+      (pending.length > 0 || migratedLegacy > 0 || projectIndexDirty)
+    ) {
+      try {
+        this.persistentVectorIndex.rebuild(namespace, manifest);
+      } catch {
+        degradations.push(degradation('SEMANTIC_UNAVAILABLE'));
+      }
+    }
     return {
       status: degradations.length > 0 ? 'degraded' : 'completed',
       indexed,
-      skippedUnchanged: unchanged.size,
+      skippedUnchanged: unchanged.size + baselineIndex.skippedUnchanged,
       manifest,
       degradations: uniqueDegradations(degradations),
     };
   }
 
   async search(projectId: string, input: RetrievalQueryInput): Promise<HybridRetrievalResponse> {
-    this.projects.get(projectId);
+    const project = this.projects.get(projectId);
     const query = parseQuery(input);
     const relationships = readJsonRows<Relationship>(
       this.databases.get(projectId),
@@ -159,6 +276,13 @@ export class RetrievalService {
       );
     }
     const eligible = this.loadEligibleEvidence(projectId, query.filters, relationshipExpansion);
+    for (const [passageId, evidence] of this.loadBaselineEligibleEvidence(
+      projectId,
+      project.baselineBinding,
+      query.filters,
+    )) {
+      eligible.set(passageId, evidence);
+    }
     if (eligible.size === 0) {
       return noAnswerResponse(
         query,
@@ -171,8 +295,20 @@ export class RetrievalService {
     }
 
     const degradations: RetrievalDegradation[] = [];
-    const lexical = this.lexicalSearch(projectId, query, eligible, degradations);
-    const semanticResult = await this.semanticSearch(projectId, query, eligible, degradations);
+    const lexical = this.lexicalSearch(
+      projectId,
+      project.baselineBinding,
+      query,
+      eligible,
+      degradations,
+    );
+    const semanticResult = await this.semanticSearch(
+      projectId,
+      project.baselineBinding,
+      query,
+      eligible,
+      degradations,
+    );
     const semantic = semanticResult.matches;
     const fused = fuseRanks(lexical, semantic, query.rrfK).slice(0, query.limit);
     const results = fused.map(({ passageId, score }) =>
@@ -204,6 +340,7 @@ export class RetrievalService {
 
   private lexicalSearch(
     projectId: string,
+    baseline: BaselineBinding | undefined,
     query: RetrievalQuery,
     eligible: Map<string, EligibleEvidence>,
     degradations: RetrievalDegradation[],
@@ -213,28 +350,48 @@ export class RetrievalService {
       degradations.push(degradation('LEXICAL_QUERY_EMPTY'));
       return [];
     }
-    const ids = [...eligible.keys()];
+    const ids = [...eligible.values()]
+      .filter((entry) => entry.origin === 'project')
+      .map((entry) => entry.passage.id);
+    const matches: Array<Omit<LexicalMatch, 'rank'>> = [];
     try {
-      const rows = this.databases
-        .get(projectId)
-        .prepare(
-          `SELECT p.id AS passage_id, bm25(passages_fts) AS bm25_score
-           FROM passages_fts
-           JOIN passages p ON p.id = passages_fts.passage_id
-           WHERE passages_fts MATCH ? AND p.project_id = ?
-             AND p.id IN (${placeholders(ids.length)})
-           ORDER BY bm25_score, p.id
-           LIMIT ?`,
+      if (ids.length > 0) {
+        const rows = this.databases
+          .get(projectId)
+          .prepare(
+            `SELECT p.id AS passage_id, bm25(passages_fts) AS bm25_score
+             FROM passages_fts
+             JOIN passages p ON p.id = passages_fts.passage_id
+             WHERE passages_fts MATCH ? AND p.project_id = ?
+               AND p.id IN (${placeholders(ids.length)})
+             ORDER BY bm25_score, p.id
+             LIMIT ?`,
+          )
+          .all(matchQuery, projectId, ...ids, query.lexicalLimit) as unknown as Array<{
+          passage_id: string;
+          bm25_score: number;
+        }>;
+        matches.push(
+          ...rows.map((row) => ({
+            passageId: row.passage_id,
+            bm25: Number(row.bm25_score),
+          })),
+        );
+      }
+      if (baseline && this.contextPacks) {
+        matches.push(
+          ...this.contextPacks
+            .searchEvidence(baseline, query.text, query.lexicalLimit)
+            .filter((entry) => eligible.has(entry.evidence.id))
+            .map((entry) => ({ passageId: entry.evidence.id, bm25: entry.bm25 })),
+        );
+      }
+      return matches
+        .sort(
+          (left, right) => left.bm25 - right.bm25 || left.passageId.localeCompare(right.passageId),
         )
-        .all(matchQuery, projectId, ...ids, query.lexicalLimit) as unknown as Array<{
-        passage_id: string;
-        bm25_score: number;
-      }>;
-      return rows.map((row, index) => ({
-        passageId: row.passage_id,
-        rank: index + 1,
-        bm25: Number(row.bm25_score),
-      }));
+        .slice(0, query.lexicalLimit)
+        .map((match, index) => ({ ...match, rank: index + 1 }));
     } catch {
       degradations.push(degradation('LEXICAL_UNAVAILABLE'));
       return [];
@@ -243,6 +400,7 @@ export class RetrievalService {
 
   private async semanticSearch(
     projectId: string,
+    baseline: BaselineBinding | undefined,
     query: RetrievalQuery,
     eligible: Map<string, EligibleEvidence>,
     degradations: RetrievalDegradation[],
@@ -269,17 +427,128 @@ export class RetrievalService {
       degradations.push(degradation('EMBEDDING_MANIFEST_UNVERIFIED'));
       return { matches: [], manifest: null };
     }
-    const records = this.vectorIndex
-      .records(projectId, manifest)
-      .filter((record) => eligible.has(record.passageId));
-    if (records.length === 0) {
-      degradations.push(degradation('SEMANTIC_INDEX_EMPTY'));
-      return { matches: [], manifest };
-    }
     try {
+      if (this.persistentVectorIndex && baseline) {
+        await this.indexBaseline(baseline, manifest, degradations);
+      }
       const [queryVector] = await this.embeddingProvider.embed([query.text], manifest);
       if (!queryVector) {
         degradations.push(degradation('SEMANTIC_UNAVAILABLE'));
+        return { matches: [], manifest };
+      }
+      if (this.persistentVectorIndex) {
+        await this.migrateLegacyProjectIndexOnce(
+          projectId,
+          manifest,
+          queryVector.length,
+          degradations,
+        );
+        const persistentMatches: Array<{
+          passageId: string;
+          cosine: number;
+          textSha256: string;
+        }> = [];
+        let persistentIndexReady = false;
+        const projectNamespace = projectVectorNamespace(projectId);
+        const projectStats = this.persistentVectorIndex.stats(
+          projectNamespace,
+          manifest,
+          queryVector.length,
+        );
+        if (projectStats && projectStats.dimension !== queryVector.length) {
+          degradations.push(degradation('EMBEDDING_DIMENSION_MISMATCH'));
+        }
+        if (projectStats?.status === 'dirty') {
+          degradations.push(degradation('SEMANTIC_INDEX_BUILDING'));
+        }
+        if (projectStats?.status === 'ready') persistentIndexReady = true;
+        const projectRanking =
+          projectStats?.status === 'ready'
+            ? this.persistentVectorIndex.search(projectNamespace, manifest, queryVector, {
+                limit: query.semanticLimit,
+                minimumCosine: query.semanticMinimumCosine,
+                allowedPassageIds: new Set(
+                  [...eligible.values()]
+                    .filter((entry) => entry.origin === 'project')
+                    .map((entry) => entry.passage.id),
+                ),
+              })
+            : null;
+        if (projectRanking) {
+          persistentMatches.push(...projectRanking.matches);
+        }
+        if (baseline) {
+          const baselineNamespace = contextPackVectorNamespace(
+            baseline.packId,
+            baseline.version,
+            baseline.snapshotHash,
+          );
+          const baselineStats = this.persistentVectorIndex.stats(baselineNamespace, manifest);
+          if (baselineStats && baselineStats.dimension !== queryVector.length) {
+            degradations.push(degradation('EMBEDDING_DIMENSION_MISMATCH'));
+          }
+          if (baselineStats?.status === 'dirty') {
+            degradations.push(degradation('SEMANTIC_INDEX_BUILDING'));
+          }
+          if (baselineStats?.status === 'ready') persistentIndexReady = true;
+          const baselineRanking =
+            baselineStats?.status === 'ready'
+              ? this.persistentVectorIndex.search(baselineNamespace, manifest, queryVector, {
+                  limit: query.semanticLimit,
+                  minimumCosine: query.semanticMinimumCosine,
+                  allowedPassageIds: new Set(
+                    [...eligible.values()]
+                      .filter((entry) => entry.origin === 'baseline')
+                      .map((entry) => entry.passage.id),
+                  ),
+                })
+              : null;
+          if (baselineRanking) {
+            persistentMatches.push(...baselineRanking.matches);
+          }
+        }
+        if (persistentIndexReady) {
+          let staleEmbeddingCount = 0;
+          const matches = persistentMatches.filter((match) => {
+            const evidence = eligible.get(match.passageId);
+            const current = evidence && sha256(evidence.passage.text) === match.textSha256;
+            if (!current) staleEmbeddingCount += 1;
+            return current;
+          });
+          if (staleEmbeddingCount > 0) {
+            degradations.push(degradation('STALE_EMBEDDING_SKIPPED'));
+          }
+          if (matches.length === 0) {
+            degradations.push(degradation('SEMANTIC_INDEX_EMPTY'));
+          }
+          return {
+            matches: matches
+              .sort(
+                (left, right) =>
+                  right.cosine - left.cosine || left.passageId.localeCompare(right.passageId),
+              )
+              .slice(0, query.semanticLimit)
+              .map((match, index) => ({
+                passageId: match.passageId,
+                cosine: match.cosine,
+                rank: index + 1,
+              })),
+            manifest,
+          };
+        }
+        // Persistent indexing is authoritative whenever the service is
+        // installed. A missing/dirty index degrades explicitly; normal search
+        // never falls back to scanning legacy JSON embedding artifacts.
+        if (!degradations.some((entry) => entry.code === 'SEMANTIC_INDEX_BUILDING')) {
+          degradations.push(degradation('SEMANTIC_INDEX_EMPTY'));
+        }
+        return { matches: [], manifest };
+      }
+      const records = this.vectorIndex
+        .records(projectId, manifest)
+        .filter((record) => eligible.has(record.passageId));
+      if (records.length === 0) {
+        degradations.push(degradation('SEMANTIC_INDEX_EMPTY'));
         return { matches: [], manifest };
       }
       const passages = new Map(
@@ -312,6 +581,143 @@ export class RetrievalService {
     return this.embeddingProvider.resolveManifest
       ? this.embeddingProvider.resolveManifest()
       : Promise.resolve(this.embeddingProvider.manifest());
+  }
+
+  private async migrateLegacyProjectIndexOnce(
+    projectId: string,
+    manifest: EmbeddingManifest,
+    dimension: number,
+    degradations: RetrievalDegradation[],
+  ): Promise<void> {
+    if (!this.persistentVectorIndex) return;
+    const namespace = projectVectorNamespace(projectId);
+    if (this.persistentVectorIndex.legacyJsonMigrationComplete(namespace, manifest, dimension)) {
+      return;
+    }
+    const key = `${namespace}\u0000${manifest.provider}\u0000${manifest.model}\u0000${manifest.version}\u0000${dimension}`;
+    const running = this.legacyMigrationInFlight.get(key);
+    if (running) {
+      await running;
+      return;
+    }
+    const task = Promise.resolve().then(() => {
+      if (
+        !this.persistentVectorIndex ||
+        this.persistentVectorIndex.legacyJsonMigrationComplete(namespace, manifest, dimension)
+      ) {
+        return;
+      }
+      const hashes = new Map(
+        this.loadPassages(projectId).map((passage) => [passage.id, sha256(passage.text)]),
+      );
+      const allLegacy = this.vectorIndex
+        .records(projectId, manifest)
+        .filter((record) => hashes.get(record.passageId) === record.textSha256);
+      const compatible = allLegacy.filter((record) => record.dimension === dimension);
+      if (allLegacy.length !== compatible.length) {
+        degradations.push(degradation('EMBEDDING_DIMENSION_MISMATCH'));
+      }
+      if (compatible.length > 0) {
+        this.persistentVectorIndex.upsert(
+          namespace,
+          manifest,
+          compatible.map((record) => ({
+            passageId: record.passageId,
+            documentId: record.documentId,
+            textSha256: record.textSha256,
+            vector: record.vector,
+            metadata: { migratedFrom: 'project.sqlite/artifacts' },
+          })),
+        );
+      }
+      this.persistentVectorIndex.rebuild(namespace, manifest, dimension);
+      this.persistentVectorIndex.markLegacyJsonMigrationComplete(
+        namespace,
+        manifest,
+        dimension,
+        compatible.length,
+      );
+    });
+    this.legacyMigrationInFlight.set(key, task);
+    try {
+      await task;
+    } catch {
+      degradations.push(degradation('SEMANTIC_UNAVAILABLE'));
+    } finally {
+      this.legacyMigrationInFlight.delete(key);
+    }
+  }
+
+  private async indexBaseline(
+    binding: BaselineBinding | undefined,
+    manifest: EmbeddingManifest,
+    degradations: RetrievalDegradation[],
+  ): Promise<{ available: boolean; indexed: number; skippedUnchanged: number }> {
+    if (!binding || !this.contextPacks || !this.persistentVectorIndex) {
+      return { available: false, indexed: 0, skippedUnchanged: 0 };
+    }
+    const evidence = this.contextPacks.listEvidence(binding);
+    if (evidence.length === 0) return { available: true, indexed: 0, skippedUnchanged: 0 };
+    const namespace = contextPackVectorNamespace(
+      binding.packId,
+      binding.version,
+      binding.snapshotHash,
+    );
+    const ready = this.persistentVectorIndex.stats(namespace, manifest);
+    if (ready?.status === 'ready') {
+      return { available: true, indexed: 0, skippedUnchanged: ready.vectorCount };
+    }
+    const hashes = new Map(evidence.map((entry) => [entry.id, sha256(entry.text)]));
+    let unchanged: Set<string>;
+    try {
+      unchanged = this.persistentVectorIndex.unchangedPassageIds(namespace, manifest, hashes);
+    } catch {
+      degradations.push(degradation('SEMANTIC_UNAVAILABLE'));
+      return { available: true, indexed: 0, skippedUnchanged: 0 };
+    }
+    const pending = evidence.filter((entry) => !unchanged.has(entry.id));
+    let indexed = 0;
+    for (const batch of chunks(pending, 32)) {
+      try {
+        const embeddings = await this.embeddingProvider.embed(
+          batch.map((entry) => entry.text),
+          manifest,
+        );
+        this.persistentVectorIndex.upsert(
+          namespace,
+          manifest,
+          batch.map((entry, index) => ({
+            passageId: entry.id,
+            documentId: entry.sourceAnchor.documentId,
+            textSha256: hashes.get(entry.id)!,
+            vector: embeddings[index]!,
+            metadata: {
+              origin: 'baseline',
+              packId: entry.packId,
+              version: entry.version,
+              issuer: entry.issuer,
+              jurisdiction: entry.jurisdiction,
+              effectiveDate: entry.effectiveDate,
+              confidence: entry.confidence,
+              templateOnly: entry.templateOnly,
+            },
+          })),
+        );
+        indexed += batch.length;
+      } catch (error) {
+        degradations.push(embeddingFailure(error));
+        break;
+      }
+    }
+    try {
+      const stats = this.persistentVectorIndex.stats(namespace, manifest);
+      if (pending.length > 0 || stats?.status === 'dirty') {
+        this.persistentVectorIndex.rebuild(namespace, manifest);
+      }
+    } catch {
+      degradations.push(degradation('SEMANTIC_UNAVAILABLE'));
+    }
+    return { available: true, indexed, skippedUnchanged: unchanged.size };
   }
 
   private loadEligibleEvidence(
@@ -383,10 +789,50 @@ export class RetrievalService {
         continue;
       }
       eligible.set(passage.id, {
+        origin: 'project',
         passage,
         document,
+        baselineEvidence: null,
         candidates: passageCandidates,
         matchedStakeholderIds: [...new Set(matchedStakeholderIds)].sort(),
+      });
+    }
+    return eligible;
+  }
+
+  private loadBaselineEligibleEvidence(
+    projectId: string,
+    binding: BaselineBinding | undefined,
+    filters: RetrievalFilters,
+  ): Map<string, EligibleEvidence> {
+    const eligible = new Map<string, EligibleEvidence>();
+    if (!binding || !this.contextPacks || !baselineAllowedByFilters(filters, binding)) {
+      return eligible;
+    }
+    for (const evidence of this.contextPacks.listEvidence(binding)) {
+      if (
+        filters.publishedFrom ||
+        filters.publishedTo ||
+        !dateInRange(evidence.effectiveDate, filters.effectiveFrom, filters.effectiveTo)
+      ) {
+        continue;
+      }
+      const document = baselineDocument(projectId, binding, evidence);
+      eligible.set(evidence.id, {
+        origin: 'baseline',
+        passage: {
+          id: evidence.id,
+          projectId,
+          documentId: evidence.sourceAnchor.documentId,
+          ordinal: evidence.sourceAnchor.paragraph,
+          text: evidence.text,
+          hierarchy: [evidence.title],
+          anchor: structuredClone(evidence.sourceAnchor),
+        },
+        document,
+        baselineEvidence: structuredClone(evidence),
+        candidates: [],
+        matchedStakeholderIds: [],
       });
     }
     return eligible;
@@ -411,8 +857,12 @@ export class RetrievalService {
     expansion: RelationshipExpansion,
   ): EvidenceRetrievalHit {
     return {
+      origin: evidence.origin,
       passage: structuredClone(evidence.passage),
       document: structuredClone(evidence.document),
+      baselineEvidence: evidence.baselineEvidence
+        ? structuredClone(evidence.baselineEvidence)
+        : null,
       candidateIds: evidence.candidates.map((candidate) => candidate.id),
       scores: {
         rrf: score,
@@ -475,6 +925,56 @@ function matchesDocumentFilters(document: DocumentRecord, filters: RetrievalFilt
   );
 }
 
+function baselineAllowedByFilters(filters: RetrievalFilters, binding: BaselineBinding): boolean {
+  const baselineDocumentId = `context-pack:${binding.packId}@${binding.version}`;
+  return (
+    includesOrAll(filters.documentIds, baselineDocumentId) &&
+    includesOrAll(filters.documentVersions, binding.version) &&
+    filters.documentStatuses.includes('ready') &&
+    includesOrAll(filters.officialStatuses, 'unknown') &&
+    filters.stakeholderIds.length === 0 &&
+    filters.obligationIds.length === 0 &&
+    filters.sectors.length === 0 &&
+    filters.candidateReviewStatuses.length === 0
+  );
+}
+
+function baselineDocument(
+  projectId: string,
+  binding: BaselineBinding,
+  evidence: BaselineEvidenceRecord,
+): DocumentRecord {
+  return {
+    id: evidence.sourceAnchor.documentId,
+    projectId,
+    originalName: `${binding.packId}@${binding.version} (baseline context pack)`,
+    storedName: 'immutable-context-pack',
+    kind: 'md',
+    role: 'context',
+    roleDeclared: true,
+    sha256: binding.snapshotHash,
+    sizeBytes: Buffer.byteLength(evidence.text, 'utf8'),
+    issuer: evidence.issuer,
+    title: evidence.title,
+    number: null,
+    publishedAt: null,
+    effectiveAt: evidence.effectiveDate,
+    officialStatus: 'unknown',
+    version: binding.version,
+    language: 'id',
+    parserVersion: 'context-pack-v1',
+    status: 'ready',
+    warnings: evidence.templateOnly
+      ? ['Baseline starter adalah template, bukan corpus regulasi resmi.']
+      : [],
+    passageCount: 1,
+    pageCount: null,
+    hasTextLayer: null,
+    ocrGenerated: false,
+    importedAt: binding.boundAt,
+  };
+}
+
 function dateInRange(value: string | null, from?: string, to?: string): boolean {
   if (!from && !to) {
     return true;
@@ -534,6 +1034,10 @@ function normalize(value: string): string {
   return value.normalize('NFKC').toLocaleLowerCase('id-ID').replace(/\s+/g, ' ').trim();
 }
 
+function sha256(value: string): string {
+  return createHash('sha256').update(value).digest('hex');
+}
+
 function degradation(code: RetrievalDegradation['code']): RetrievalDegradation {
   const messages: Record<RetrievalDegradation['code'], string> = {
     LEXICAL_QUERY_EMPTY: 'Query tidak mengandung token yang dapat dicari secara lexical.',
@@ -541,6 +1045,8 @@ function degradation(code: RetrievalDegradation['code']): RetrievalDegradation {
     SEMANTIC_DISABLED: 'Pencarian semantic dinonaktifkan untuk query ini.',
     SEMANTIC_NOT_CONFIGURED: 'Model embedding lokal belum dikonfigurasi.',
     SEMANTIC_INDEX_EMPTY: 'Embedding passage untuk model aktif belum tersedia.',
+    SEMANTIC_INDEX_BUILDING:
+      'Index semantic masih dibangun dan belum aman digunakan untuk pencarian.',
     SEMANTIC_UNAVAILABLE: 'Pencarian semantic lokal tidak tersedia.',
     EMBEDDING_MANIFEST_UNVERIFIED:
       'Digest model embedding tidak dapat diverifikasi dari registry lokal.',

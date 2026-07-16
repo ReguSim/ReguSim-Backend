@@ -13,6 +13,7 @@ import type {
 import {
   DEFAULT_RULE_SET,
   type AssumptionEntry,
+  type CompilerCandidate,
   type DocumentRecord,
   type Obligation,
   type Relationship,
@@ -20,6 +21,8 @@ import {
   type SimulationSnapshot,
   type Stakeholder,
   type StakeholderObligation,
+  type FocusRegulation,
+  type PolicyDelta,
 } from '../domain/model';
 import type { upsertScenarioSchema } from '../domain/schemas';
 import { AuditService } from '../persistence/audit.service';
@@ -29,6 +32,7 @@ import { json, readJsonRow, readJsonRows, transaction } from '../persistence/jso
 import { ProjectsService } from '../projects/projects.service';
 import { ExactVectorIndex } from '../retrieval/exact-vector-index';
 import { type ScenarioValidationContext, validateScenario } from './scenario-validation';
+import { GraphCompositionService } from '../graph/graph-composition.service';
 
 type UpsertScenarioInput = z.infer<typeof upsertScenarioSchema>;
 
@@ -44,6 +48,7 @@ export class ScenariosService {
     private readonly audit: AuditService,
     private readonly evidenceState: EvidenceStateService,
     @Optional() vectorIndex?: ExactVectorIndex,
+    @Optional() private readonly graphComposition?: GraphCompositionService,
   ) {
     this.vectorIndex = vectorIndex ?? new ExactVectorIndex(databases);
   }
@@ -326,6 +331,30 @@ export class ScenariosService {
         'Embedding manifest tidak dilampirkan: evidence snapshot tidak memiliki coverage exact untuk passage scenario terpilih.',
       );
     }
+    const approvedDeltas = readJsonRows<PolicyDelta>(
+      database,
+      `SELECT data_json FROM policy_deltas
+       WHERE project_id = ? AND review_status = 'approved' ORDER BY updated_at, id`,
+      scenario.projectId,
+    ).filter((delta) => scenario.selectedDocumentIds.includes(delta.documentId));
+    const selectedPolicyDeltaIds = approvedDeltas.map((delta) => delta.id).sort();
+    const graphComposition = this.graphComposition?.compose(scenario.projectId, {
+      approvedPolicyDeltaIds: selectedPolicyDeltaIds,
+      stakeholderIds: scenario.stakeholderIds,
+      obligationIds: scenario.obligationIds,
+      assignmentIds: scenario.assignmentIds,
+    });
+    const sourceComposition = graphComposition
+      ? {
+          baseline: structuredClone(graphComposition.baseline),
+          approvedOverlayIds: [...graphComposition.approvedOverlayIds],
+          approvedPolicyDeltaIds: [...graphComposition.approvedPolicyDeltaIds],
+          focusRegulationDocumentIds: [
+            ...new Set(approvedDeltas.map((delta) => delta.documentId)),
+          ].sort(),
+          graphSnapshotHash: graphComposition.snapshotHash,
+        }
+      : undefined;
     return {
       scenario: structuredClone(scenario),
       stakeholders,
@@ -346,6 +375,12 @@ export class ScenariosService {
       applicationVersion: '0.1.0',
       locale: 'id-ID',
       timezone: 'Asia/Jakarta',
+      ...(graphComposition
+        ? {
+            graphComposition: structuredClone(graphComposition),
+            sourceComposition: sourceComposition!,
+          }
+        : {}),
     };
   }
 
@@ -603,6 +638,21 @@ export class ScenariosService {
         'SELECT data_json FROM evidence_snapshots WHERE project_id = ? ORDER BY created_at',
         projectId,
       ).map((snapshot) => this.evidenceState.decorate(projectId, snapshot)),
+      focusRegulations: readJsonRows<FocusRegulation>(
+        database,
+        'SELECT data_json FROM focus_regulations WHERE project_id = ? ORDER BY created_at',
+        projectId,
+      ),
+      policyDeltas: readJsonRows<PolicyDelta>(
+        database,
+        'SELECT data_json FROM policy_deltas WHERE project_id = ? ORDER BY created_at',
+        projectId,
+      ),
+      compilerCandidates: readJsonRows<CompilerCandidate>(
+        database,
+        'SELECT data_json FROM compiler_candidates WHERE project_id = ? ORDER BY created_at',
+        projectId,
+      ),
       ruleSet: structuredClone(DEFAULT_RULE_SET),
     };
   }

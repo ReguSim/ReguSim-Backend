@@ -17,7 +17,6 @@ export class RetrievalController {
   @Post('search')
   async search(@Param('projectId') projectId: string, @Body() body: unknown) {
     const input = parseSchema(retrievalQuerySchema, body);
-    await this.retrieval.indexProject(projectId);
     return envelope(await this.retrieval.search(projectId, input));
   }
 }

@@ -87,7 +87,6 @@ export class ChatsService {
     const results = this.simulations.getResults(simulationId);
     const snapshot = this.simulations.getSnapshot(simulationId);
     const stakeholder = this.stakeholder(snapshot, stakeholderId);
-    await this.retrieval.indexProject(results.projectId);
     const retrieval = await this.retrieval.search(results.projectId, {
       text: question,
       filters: {

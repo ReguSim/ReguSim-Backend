@@ -1,12 +1,6 @@
 import { Injectable, NotFoundException, Optional, type OnModuleDestroy } from '@nestjs/common';
 import { DatabaseSync } from 'node:sqlite';
-import {
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  rmSync,
-  statSync,
-} from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { RuntimeConfigService } from '../config/runtime-config.service';
 import { DataDirectoryLockService } from '../config/data-directory-lock.service';
@@ -40,6 +34,8 @@ export class DatabaseManagerService implements OnModuleDestroy {
       throw new Error(`Project directory ${projectId} sudah ada.`);
     }
     mkdirSync(join(directory, 'source-docs'), { recursive: true });
+    mkdirSync(join(directory, 'ingestion-staging'), { recursive: true });
+    mkdirSync(join(directory, 'ingestion-jobs'), { recursive: true });
     mkdirSync(join(directory, 'exports'), { recursive: true });
     mkdirSync(join(directory, 'backups'), { recursive: true });
     mkdirSync(join(directory, 'diagnostics'), { recursive: true });
@@ -119,7 +115,16 @@ export class DatabaseManagerService implements OnModuleDestroy {
     return directory;
   }
 
-  projectSubpath(projectId: string, directory: 'source-docs' | 'exports' | 'backups' | 'diagnostics') {
+  projectSubpath(
+    projectId: string,
+    directory:
+      | 'source-docs'
+      | 'ingestion-staging'
+      | 'ingestion-jobs'
+      | 'exports'
+      | 'backups'
+      | 'diagnostics',
+  ) {
     const path = resolve(this.projectDirectory(projectId), directory);
     this.assertWithinProjectsRoot(path);
     return path;
@@ -143,7 +148,9 @@ export class DatabaseManagerService implements OnModuleDestroy {
       readOnly: false,
       enableForeignKeyConstraints: true,
     });
-    database.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA secure_delete = ON;');
+    database.exec(
+      'PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA secure_delete = ON;',
+    );
     try {
       this.applyMigrations(database, projectId, isNew);
       return database;
@@ -164,7 +171,11 @@ export class DatabaseManagerService implements OnModuleDestroy {
     if (pending.length === 0) {
       return;
     }
-    if (!isNew && existsSync(this.databasePath(projectId)) && statSync(this.databasePath(projectId)).size > 0) {
+    if (
+      !isNew &&
+      existsSync(this.databasePath(projectId)) &&
+      statSync(this.databasePath(projectId)).size > 0
+    ) {
       const backupDirectory = this.projectSubpath(projectId, 'backups');
       mkdirSync(backupDirectory, { recursive: true });
       database
@@ -191,13 +202,20 @@ export class DatabaseManagerService implements OnModuleDestroy {
 
   private assertProjectId(projectId: string): void {
     if (!UUID_PATTERN.test(projectId)) {
-      throw new NotFoundException({ code: 'PROJECT_NOT_FOUND', message: 'Project tidak ditemukan.' });
+      throw new NotFoundException({
+        code: 'PROJECT_NOT_FOUND',
+        message: 'Project tidak ditemukan.',
+      });
     }
   }
 
   private assertWithinProjectsRoot(target: string): void {
     const relativePath = relative(this.projectsRoot, target);
-    if (relativePath.startsWith('..') || isAbsolute(relativePath) || basename(this.projectsRoot) !== 'projects') {
+    if (
+      relativePath.startsWith('..') ||
+      isAbsolute(relativePath) ||
+      basename(this.projectsRoot) !== 'projects'
+    ) {
       throw new Error('Path project keluar dari data root yang diizinkan.');
     }
   }

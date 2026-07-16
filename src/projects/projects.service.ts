@@ -1,8 +1,9 @@
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import type { z } from 'zod';
 import type {
   AssumptionEntry,
+  BaselineBinding,
   CompilerCandidate,
   DocumentRecord,
   Obligation,
@@ -24,6 +25,11 @@ import { DatabaseManagerService } from '../persistence/database-manager.service'
 import { EvidenceStateService } from '../persistence/evidence-state.service';
 import { json, readJsonRow, readJsonRows, transaction } from '../persistence/json-store';
 import { CURRENT_SCHEMA_VERSION } from '../persistence/migrations';
+import {
+  ContextPackRegistryService,
+  DEFAULT_BASELINE_PACK_ID,
+  DEFAULT_BASELINE_VERSION,
+} from '../persistence/context-pack-registry.service';
 
 type CreateProjectInput = z.infer<typeof createProjectSchema>;
 type UpdateProjectInput = z.infer<typeof updateProjectSchema>;
@@ -34,6 +40,7 @@ export class ProjectsService {
     private readonly databases: DatabaseManagerService,
     private readonly audit: AuditService,
     private readonly evidenceState?: EvidenceStateService,
+    @Optional() private readonly contextPacks?: ContextPackRegistryService,
   ) {}
 
   create(input: CreateProjectInput, idempotencyKey?: string): ProjectSummary {
@@ -53,6 +60,7 @@ export class ProjectsService {
     const id = randomUUID();
     const database = this.databases.createProjectDatabase(id);
     const now = new Date().toISOString();
+    const baselineBinding = this.defaultBaselineBinding(now);
     const project: Project = {
       id,
       name: input.name,
@@ -61,6 +69,7 @@ export class ProjectsService {
       classification: input.classification,
       retentionDays: input.retentionDays,
       status: 'active',
+      baselineBinding,
       schemaVersion: CURRENT_SCHEMA_VERSION,
       createdAt: now,
       updatedAt: now,
@@ -72,6 +81,21 @@ export class ProjectsService {
            VALUES (?, ?, ?, ?, ?, ?)`,
         )
         .run(project.id, project.name, project.status, json(project), now, now);
+      database
+        .prepare(
+          `INSERT INTO project_context_bindings(
+             id, project_id, pack_id, pack_version, snapshot_hash, data_json, created_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          randomUUID(),
+          project.id,
+          baselineBinding.packId,
+          baselineBinding.version,
+          baselineBinding.snapshotHash,
+          json(baselineBinding),
+          baselineBinding.boundAt,
+        );
       if (idempotencyKey) {
         database
           .prepare(
@@ -86,7 +110,11 @@ export class ProjectsService {
       objectType: 'project',
       objectId: id,
       after: project,
-      details: { classification: project.classification },
+      details: {
+        classification: project.classification,
+        baselinePackId: baselineBinding.packId,
+        baselineVersion: baselineBinding.version,
+      },
     });
     return this.summary(project);
   }
@@ -107,7 +135,7 @@ export class ProjectsService {
         message: 'Project tidak ditemukan.',
       });
     }
-    return project;
+    return this.withBaselineBinding(project);
   }
 
   getSummary(projectId: string): ProjectSummary {
@@ -304,6 +332,58 @@ export class ProjectsService {
       `SELECT data_json FROM ${table} WHERE project_id = ? ORDER BY created_at`,
       projectId,
     );
+  }
+
+  private withBaselineBinding(project: Project): Project {
+    if (project.baselineBinding) return project;
+    const database = this.databases.get(project.id);
+    const stored = readJsonRow<BaselineBinding>(
+      database,
+      'SELECT data_json FROM project_context_bindings WHERE project_id = ?',
+      project.id,
+    );
+    if (stored) return { ...project, baselineBinding: stored };
+
+    // Legacy projects are bound exactly once when first opened after migration.
+    const binding = this.defaultBaselineBinding(new Date().toISOString());
+    const updated: Project = {
+      ...project,
+      baselineBinding: binding,
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      updatedAt: new Date().toISOString(),
+    };
+    transaction(database, () => {
+      database
+        .prepare(
+          `INSERT INTO project_context_bindings(
+             id, project_id, pack_id, pack_version, snapshot_hash, data_json, created_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          randomUUID(),
+          project.id,
+          binding.packId,
+          binding.version,
+          binding.snapshotHash,
+          json(binding),
+          binding.boundAt,
+        );
+      database
+        .prepare('UPDATE projects SET data_json = ?, updated_at = ? WHERE id = ?')
+        .run(json(updated), updated.updatedAt, project.id);
+    });
+    return updated;
+  }
+
+  private defaultBaselineBinding(boundAt: string): BaselineBinding {
+    if (this.contextPacks) return this.contextPacks.defaultBinding(boundAt);
+    // Unit-level legacy constructors do not own the global registry; application wiring always does.
+    return {
+      packId: DEFAULT_BASELINE_PACK_ID,
+      version: DEFAULT_BASELINE_VERSION,
+      snapshotHash: 'test-only-unresolved-baseline',
+      boundAt,
+    };
   }
 }
 

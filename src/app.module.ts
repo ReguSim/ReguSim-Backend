@@ -15,6 +15,7 @@ import { SimulationsModule } from './simulations/simulations.module';
 import { OperationsModule } from './operations/operations.module';
 import { RetrievalModule } from './retrieval/retrieval.module';
 import { ReportingModule } from './reporting/reporting.module';
+import { GraphModule } from './graph/graph.module';
 
 @Module({
   imports: [
@@ -26,6 +27,7 @@ import { ReportingModule } from './reporting/reporting.module';
     DocumentsModule,
     RetrievalModule,
     CompilerModule,
+    GraphModule,
     StakeholdersModule,
     ScenariosModule,
     SimulationsModule,

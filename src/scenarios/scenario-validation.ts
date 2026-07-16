@@ -3,6 +3,7 @@ import type {
   ScenarioValidationResponse,
 } from '../contracts/api-contract';
 import type {
+  CompilerCandidate,
   DocumentRecord,
   Obligation,
   RuleSet,
@@ -10,6 +11,8 @@ import type {
   ScenarioEvent,
   Stakeholder,
   StakeholderObligation,
+  FocusRegulation,
+  PolicyDelta,
 } from '../domain/model';
 
 export interface ScenarioValidationContext {
@@ -18,6 +21,9 @@ export interface ScenarioValidationContext {
   obligations: Obligation[];
   assignments: StakeholderObligation[];
   evidenceSnapshots: EvidenceSnapshotResponse[];
+  focusRegulations?: FocusRegulation[];
+  policyDeltas?: PolicyDelta[];
+  compilerCandidates?: CompilerCandidate[];
   ruleSet: RuleSet;
 }
 
@@ -147,6 +153,7 @@ export function validateScenario(
 
   validateEvents(scenario, selectedStakeholders, selectedObligations, assignments, addError);
   validateSnapshot(scenario, context, documents, addError, addWarning);
+  validateSourceComposition(scenario, context, documents, addError);
 
   if (scenario.ruleSetVersion !== context.ruleSet.version) {
     addError(
@@ -179,6 +186,109 @@ export function validateScenario(
     warnings,
     evidenceSnapshotVersion: scenario.evidenceSnapshotVersion,
   };
+}
+
+function validateSourceComposition(
+  scenario: Scenario,
+  context: ScenarioValidationContext,
+  documents: Map<string, DocumentRecord>,
+  addError: AddIssue,
+): void {
+  const selected = scenario.selectedDocumentIds
+    .map((id) => documents.get(id))
+    .filter((entry): entry is DocumentRecord => entry !== undefined);
+  const focusDocuments = selected.filter(
+    (document) => (document.role ?? 'context') === 'focus_regulation',
+  );
+  if (focusDocuments.length === 0) {
+    addError(
+      'FOCUS_REGULATION_REQUIRED',
+      'Pilih sedikitnya satu focus regulation untuk menentukan policy delta simulasi.',
+      'selectedDocumentIds',
+    );
+    return;
+  }
+  const focusRows = new Map(
+    (context.focusRegulations ?? []).map((entry) => [entry.documentId, entry]),
+  );
+  const approvedDeltasByDocument = new Map<string, PolicyDelta[]>();
+  for (const delta of context.policyDeltas ?? []) {
+    if (delta.reviewStatus !== 'approved') continue;
+    approvedDeltasByDocument.set(delta.documentId, [
+      ...(approvedDeltasByDocument.get(delta.documentId) ?? []),
+      delta,
+    ]);
+  }
+  const candidates = new Map(
+    (context.compilerCandidates ?? []).map((candidate) => [candidate.id, candidate]),
+  );
+  const selectedObligations = new Set(scenario.obligationIds);
+  const selectedAssignments = new Set(scenario.assignmentIds);
+  const selectedStakeholders = new Set(scenario.stakeholderIds);
+  const assignments = new Map(context.assignments.map((assignment) => [assignment.id, assignment]));
+  for (const document of focusDocuments) {
+    const focus = focusRows.get(document.id);
+    if (!focus || focus.status !== 'ready') {
+      addError(
+        'FOCUS_REGULATION_NOT_READY',
+        `Focus regulation ${document.id} belum selesai diproses.`,
+        'selectedDocumentIds',
+      );
+    }
+    const approvedDeltas = approvedDeltasByDocument.get(document.id) ?? [];
+    if (approvedDeltas.length === 0) {
+      addError(
+        'POLICY_DELTA_APPROVAL_REQUIRED',
+        `Policy delta untuk focus regulation ${document.id} belum disetujui.`,
+        'selectedDocumentIds',
+      );
+      continue;
+    }
+    for (const delta of approvedDeltas) {
+      const materializedPairs = delta.candidateIds
+        .map((candidateId) => candidates.get(candidateId))
+        .filter(
+          (candidate): candidate is CompilerCandidate =>
+            candidate?.reviewStatus === 'accepted' &&
+            candidate.materializedStakeholderId !== null &&
+            candidate.materializedObligationId !== null,
+        )
+        .map((candidate) => ({
+          stakeholderId: candidate.materializedStakeholderId!,
+          obligationId: candidate.materializedObligationId!,
+        }));
+      if (materializedPairs.length === 0) {
+        addError(
+          'POLICY_DELTA_MATERIALIZATION_REQUIRED',
+          `Policy delta ${delta.id} disetujui tetapi belum menghasilkan obligation dan assignment yang dapat disimulasikan.`,
+          'selectedDocumentIds',
+        );
+        continue;
+      }
+      const included = materializedPairs.some((pair) => {
+        if (
+          !selectedStakeholders.has(pair.stakeholderId) ||
+          !selectedObligations.has(pair.obligationId)
+        ) {
+          return false;
+        }
+        return [...selectedAssignments].some((assignmentId) => {
+          const assignment = assignments.get(assignmentId);
+          return (
+            assignment?.stakeholderId === pair.stakeholderId &&
+            assignment.obligationId === pair.obligationId
+          );
+        });
+      });
+      if (!included) {
+        addError(
+          'POLICY_DELTA_INPUT_REQUIRED',
+          `Scenario wajib memilih obligation dan assignment hasil materialisasi policy delta ${delta.id}.`,
+          'assignmentIds',
+        );
+      }
+    }
+  }
 }
 
 type AddIssue = (code: string, message: string, path: string) => void;

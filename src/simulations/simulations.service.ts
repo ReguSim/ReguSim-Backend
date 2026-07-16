@@ -30,6 +30,16 @@ import { analyzeOneAtATimeSensitivity, notPerformedSensitivity } from '../simula
 import { SimulationBatchExecutor } from './simulation-batch.executor';
 import { stableHash } from './stable-hash';
 import { buildSimulationResults } from './simulation-results';
+import {
+  compactSimulationRun,
+  isCompactSimulationRun,
+  isPersistedSimulationTrace,
+  type PersistedSimulationTrace,
+  type StoredSimulationRun,
+  type TraceRetentionReason,
+  toAggregateRun,
+  traceEnvelope,
+} from './simulation-run-storage';
 
 type RunSimulationInput = z.infer<typeof runSimulationSchema>;
 
@@ -55,6 +65,10 @@ export interface SimulationTraceResponse {
   processedEventCount: number;
   complete: boolean;
   truncatedReason: string | null;
+  source: 'persisted' | 'regenerated';
+  persisted: boolean;
+  retentionReason: TraceRetentionReason | 'legacy_full' | null;
+  regenerationVerified: boolean;
 }
 
 export interface ReplayVerificationResponse {
@@ -94,8 +108,10 @@ export class SimulationsService implements OnModuleInit {
         projectId,
       );
       for (const current of interrupted) {
-        const runs = this.listRuns(current);
+        const storedRuns = this.listRunRecords(current);
+        const runs = storedRuns.map(toAggregateRun);
         const aggregate = aggregateRuns(current.snapshot, runs, current.seedBase);
+        this.persistRegeneratedOutlierTraces(current, storedRuns, aggregate.outlierRunIndices);
         aggregate.sensitivity = notPerformedSensitivity(current.seedBase, 'PROCESS_RESTARTED');
         const completedAt = new Date().toISOString();
         const message =
@@ -178,7 +194,13 @@ export class SimulationsService implements OnModuleInit {
           'Hasil belum tersedia. Gunakan endpoint progress sampai batch mencapai status terminal.',
       });
     }
-    return buildSimulationResults(this.toResponse(batch), batch.snapshot, this.listRuns(batch));
+    const runs = this.listRunRecords(batch);
+    return buildSimulationResults(
+      this.toResponse(batch),
+      batch.snapshot,
+      runs,
+      this.traceRetentionByRun(batch, runs),
+    );
   }
 
   requestCancel(simulationId: string): SimulationBatchResponse {
@@ -202,17 +224,80 @@ export class SimulationsService implements OnModuleInit {
       throw this.notFound('SIMULATION_RUN_NOT_FOUND', 'Simulation run tidak ditemukan.');
     }
     const batch = this.getRecord(simulationId);
-    const run = readJsonRow<SimulationRunResult>(
+    const stored = readJsonRow<StoredSimulationRun>(
       this.databases.get(batch.projectId),
       'SELECT data_json FROM simulation_runs WHERE batch_id = ? AND run_index = ?',
       simulationId,
       runIndex,
     );
-    if (!run) {
+    if (!stored) {
       throw this.notFound('SIMULATION_RUN_NOT_FOUND', 'Simulation run tidak ditemukan.');
     }
+    const retained = readJsonRow<PersistedSimulationTrace>(
+      this.databases.get(batch.projectId),
+      'SELECT data_json FROM simulation_run_traces WHERE batch_id = ? AND run_index = ?',
+      simulationId,
+      runIndex,
+    );
+    if (retained && isPersistedSimulationTrace(retained)) {
+      return this.traceResponse(
+        simulationId,
+        retained.run,
+        'persisted',
+        retained.retentionReason,
+        true,
+      );
+    }
+    if (!isCompactSimulationRun(stored)) {
+      return this.traceResponse(simulationId, stored, 'persisted', 'legacy_full', true);
+    }
+    const regenerated = this.regenerateVerified(batch, stored);
+    return this.traceResponse(simulationId, regenerated, 'regenerated', null, true);
+  }
+
+  regenerateTrace(simulationId: string, runIndex = 0): SimulationTraceResponse {
+    const batch = this.getRecord(simulationId);
+    const stored = readJsonRow<StoredSimulationRun>(
+      this.databases.get(batch.projectId),
+      'SELECT data_json FROM simulation_runs WHERE batch_id = ? AND run_index = ?',
+      simulationId,
+      runIndex,
+    );
+    if (!stored) {
+      throw this.notFound('SIMULATION_RUN_NOT_FOUND', 'Simulation run tidak ditemukan.');
+    }
+    const run = isCompactSimulationRun(stored) ? this.regenerateVerified(batch, stored) : stored;
+    this.persistTrace(batch, run, 'debug');
+    this.audit.append(batch.projectId, {
+      action: 'simulation.trace_regenerated',
+      objectType: 'simulation_run',
+      objectId: `${simulationId}:${runIndex}`,
+      details: {
+        simulationBatchId: simulationId,
+        runIndex,
+        seed: run.seed,
+        manifestHash: run.manifestHash,
+        persistedForDebug: true,
+      },
+    });
+    return this.traceResponse(
+      simulationId,
+      run,
+      'persisted',
+      this.traceReason(batch, runIndex),
+      true,
+    );
+  }
+
+  private traceResponse(
+    simulationBatchId: string,
+    run: SimulationRunResult,
+    source: SimulationTraceResponse['source'],
+    retentionReason: SimulationTraceResponse['retentionReason'],
+    regenerationVerified: boolean,
+  ): SimulationTraceResponse {
     return {
-      simulationBatchId: simulationId,
+      simulationBatchId,
       runIndex: run.runIndex,
       seed: run.seed,
       manifestHash: run.manifestHash,
@@ -222,12 +307,16 @@ export class SimulationsService implements OnModuleInit {
       processedEventCount: run.processedEventCount,
       complete: run.complete,
       truncatedReason: run.truncatedReason,
+      source,
+      persisted: source === 'persisted',
+      retentionReason,
+      regenerationVerified,
     };
   }
 
   verifyReplay(simulationId: string, runIndex = 0): ReplayVerificationResponse {
     const batch = this.getRecord(simulationId);
-    const runs = this.listRuns(batch);
+    const runs = this.listRunRecords(batch);
     const stored = runs.find((run) => run.runIndex === runIndex);
     if (!stored) {
       throw this.notFound('SIMULATION_RUN_NOT_FOUND', 'Simulation run tidak ditemukan.');
@@ -316,6 +405,7 @@ export class SimulationsService implements OnModuleInit {
 
   private async executeBatch(simulationId: string): Promise<void> {
     let batch = this.getRecord(simulationId);
+    const executedRuns: StoredSimulationRun[] = [];
     try {
       this.jobs.start(batch.jobId, 'monte-carlo');
       batch = this.updateBatch(batch, { status: 'running' });
@@ -326,7 +416,7 @@ export class SimulationsService implements OnModuleInit {
         {
           shouldCancel: () => this.jobs.isCancellationRequested(batch.jobId),
           onRun: (run) => {
-            this.persistRun(batch, run);
+            executedRuns.push(this.persistRun(batch, run));
             batch = this.updateBatch(batch, { completedRuns: run.runIndex + 1 });
             this.jobs.progress(
               batch.jobId,
@@ -336,8 +426,9 @@ export class SimulationsService implements OnModuleInit {
           },
         },
       );
-      const runs = this.listRuns(batch);
+      const runs = executedRuns.map(toAggregateRun);
       const aggregate = aggregateRuns(batch.snapshot, runs, batch.seedBase);
+      this.persistRegeneratedOutlierTraces(batch, executedRuns, aggregate.outlierRunIndices);
       let sensitivityCancelled = false;
       if (execution.cancelled) {
         aggregate.sensitivity = notPerformedSensitivity(batch.seedBase, 'BATCH_CANCELLED', {
@@ -413,8 +504,12 @@ export class SimulationsService implements OnModuleInit {
     } catch (error) {
       const message = error instanceof Error ? error.message.slice(0, 1_000) : 'Simulasi gagal.';
       this.jobs.fail(batch.jobId, 'SIMULATION_EXECUTION_FAILED', message);
-      const runs = this.listRuns(batch);
+      const runs =
+        executedRuns.length > 0
+          ? executedRuns.map(toAggregateRun)
+          : this.listRunRecords(batch).map(toAggregateRun);
       const aggregate = aggregateRuns(batch.snapshot, runs, batch.seedBase);
+      this.persistRegeneratedOutlierTraces(batch, executedRuns, aggregate.outlierRunIndices);
       batch = this.updateBatch(batch, {
         status: 'failed',
         aggregate,
@@ -431,8 +526,12 @@ export class SimulationsService implements OnModuleInit {
     }
   }
 
-  private persistRun(batch: PersistedSimulationBatch, run: SimulationRunResult): void {
+  private persistRun(
+    batch: PersistedSimulationBatch,
+    run: SimulationRunResult,
+  ): StoredSimulationRun {
     const now = new Date().toISOString();
+    const compact = compactSimulationRun(batch.snapshot, run);
     this.databases
       .get(batch.projectId)
       .prepare(
@@ -440,15 +539,132 @@ export class SimulationsService implements OnModuleInit {
            id, batch_id, run_index, seed, manifest_hash, data_json, created_at
          ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(randomUUID(), batch.id, run.runIndex, run.seed, run.manifestHash, json(run), now);
+      .run(randomUUID(), batch.id, run.runIndex, run.seed, run.manifestHash, json(compact), now);
+    if (run.runIndex === 0) this.persistTrace(batch, run, 'deterministic_sample');
+    return compact;
   }
 
-  private listRuns(batch: PersistedSimulationBatch): SimulationRunResult[] {
-    return readJsonRows<SimulationRunResult>(
+  private listRunRecords(batch: PersistedSimulationBatch): StoredSimulationRun[] {
+    return readJsonRows<StoredSimulationRun>(
       this.databases.get(batch.projectId),
       'SELECT data_json FROM simulation_runs WHERE batch_id = ? ORDER BY run_index',
       batch.id,
     );
+  }
+
+  private persistRegeneratedOutlierTraces(
+    batch: PersistedSimulationBatch,
+    runs: StoredSimulationRun[],
+    outlierRunIndices: number[],
+  ): void {
+    const outliers = new Set(outlierRunIndices);
+    for (const stored of runs) {
+      if (!outliers.has(stored.runIndex) || this.traceReason(batch, stored.runIndex)) continue;
+      try {
+        const run = isCompactSimulationRun(stored)
+          ? this.regenerateVerified(batch, stored)
+          : stored;
+        this.persistTrace(batch, run, 'outlier');
+      } catch {
+        // The failed batch remains recoverable, but an unverifiable trace is never persisted.
+      }
+    }
+  }
+
+  private persistTrace(
+    batch: PersistedSimulationBatch,
+    run: SimulationRunResult,
+    requestedReason: TraceRetentionReason,
+  ): void {
+    const database = this.databases.get(batch.projectId);
+    const existing = database
+      .prepare(
+        'SELECT retention_reason FROM simulation_run_traces WHERE batch_id = ? AND run_index = ?',
+      )
+      .get(batch.id, run.runIndex) as { retention_reason: TraceRetentionReason } | undefined;
+    const retentionReason = preferredTraceReason(existing?.retention_reason, requestedReason);
+    const now = new Date().toISOString();
+    database
+      .prepare(
+        `INSERT INTO simulation_run_traces(
+           id, batch_id, run_index, retention_reason, data_json, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(batch_id, run_index) DO UPDATE SET
+           retention_reason = excluded.retention_reason,
+           data_json = excluded.data_json,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        randomUUID(),
+        batch.id,
+        run.runIndex,
+        retentionReason,
+        json(traceEnvelope(run, retentionReason)),
+        now,
+        now,
+      );
+  }
+
+  private regenerateVerified(
+    batch: PersistedSimulationBatch,
+    stored: StoredSimulationRun,
+  ): SimulationRunResult {
+    if (stableHash(batch.snapshot) !== batch.snapshotHash) {
+      throw new ConflictException({
+        code: 'TRACE_REGENERATION_UNSAFE',
+        message:
+          'Trace tidak diregenerasi karena snapshot hash tidak cocok dengan batch tersimpan.',
+      });
+    }
+    const replayed = runDiscreteEventSimulation(batch.snapshot, {
+      runIndex: stored.runIndex,
+      seed: stored.seed,
+    });
+    if (replayed.manifestHash !== stored.manifestHash) {
+      throw new ConflictException({
+        code: 'TRACE_REGENERATION_MISMATCH',
+        message: 'Trace hasil replay tidak cocok dengan manifest hash run tersimpan.',
+      });
+    }
+    return replayed;
+  }
+
+  private traceRetentionByRun(
+    batch: PersistedSimulationBatch,
+    runs: StoredSimulationRun[],
+  ): Map<number, TraceRetentionReason | 'legacy_full'> {
+    const rows = this.databases
+      .get(batch.projectId)
+      .prepare(
+        `SELECT run_index, retention_reason FROM simulation_run_traces
+         WHERE batch_id = ? ORDER BY run_index`,
+      )
+      .all(batch.id) as unknown as Array<{
+      run_index: number;
+      retention_reason: TraceRetentionReason;
+    }>;
+    const result = new Map<number, TraceRetentionReason | 'legacy_full'>(
+      rows.map((row) => [Number(row.run_index), row.retention_reason]),
+    );
+    for (const run of runs) {
+      if (!isCompactSimulationRun(run) && !result.has(run.runIndex)) {
+        result.set(run.runIndex, 'legacy_full');
+      }
+    }
+    return result;
+  }
+
+  private traceReason(
+    batch: PersistedSimulationBatch,
+    runIndex: number,
+  ): TraceRetentionReason | null {
+    const row = this.databases
+      .get(batch.projectId)
+      .prepare(
+        'SELECT retention_reason FROM simulation_run_traces WHERE batch_id = ? AND run_index = ?',
+      )
+      .get(batch.id, runIndex) as { retention_reason: TraceRetentionReason } | undefined;
+    return row?.retention_reason ?? null;
   }
 
   private getRecord(simulationId: string): PersistedSimulationBatch {
@@ -502,6 +718,9 @@ export class SimulationsService implements OnModuleInit {
       seedBase: snapshot.scenario.randomSeed,
       locale: snapshot.locale,
       timezone: snapshot.timezone,
+      sourceComposition: snapshot.sourceComposition
+        ? structuredClone(snapshot.sourceComposition)
+        : undefined,
     };
   }
 
@@ -527,4 +746,16 @@ export class SimulationsService implements OnModuleInit {
   private notFound(code: string, message: string): NotFoundException {
     return new NotFoundException({ code, message });
   }
+}
+
+function preferredTraceReason(
+  current: TraceRetentionReason | undefined,
+  requested: TraceRetentionReason,
+): TraceRetentionReason {
+  const priority: Record<TraceRetentionReason, number> = {
+    debug: 1,
+    deterministic_sample: 2,
+    outlier: 3,
+  };
+  return current && priority[current] >= priority[requested] ? current : requested;
 }

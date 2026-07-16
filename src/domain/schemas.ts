@@ -3,6 +3,7 @@ import { isCanonicalScenarioParameterKey } from './factor-catalog';
 
 const nonEmpty = z.string().trim().min(1);
 const id = z.string().uuid();
+export const documentRoleSchema = z.enum(['context', 'focus_regulation']);
 
 export const provenanceSchema = z
   .object({
@@ -78,6 +79,7 @@ export const deleteProjectSchema = z.object({ confirmProjectId: id }).strict();
 
 export const updateDocumentMetadataSchema = z
   .object({
+    role: documentRoleSchema.optional(),
     issuer: z.string().trim().max(500).nullable().optional(),
     title: z.string().trim().max(1_000).nullable().optional(),
     number: z.string().trim().max(300).nullable().optional(),
@@ -93,6 +95,7 @@ export const documentUploadSchema = z
   .object({
     filename: nonEmpty.max(500),
     contentBase64: nonEmpty.max(350_000_000),
+    role: documentRoleSchema.optional(),
   })
   .strict();
 
@@ -103,6 +106,7 @@ export const documentManifestSchema = z
         z
           .object({
             filename: nonEmpty.max(500),
+            role: documentRoleSchema.optional(),
             metadata: updateDocumentMetadataSchema,
           })
           .strict(),
@@ -126,6 +130,13 @@ export const reviewCandidateSchema = z
     exception: z.string().trim().max(2_000).nullable().optional(),
     sanctionOrConsequence: z.string().trim().max(2_000).nullable().optional(),
     sector: z.string().trim().max(500).nullable().optional(),
+  })
+  .strict();
+
+export const reviewGraphProposalSchema = z
+  .object({
+    reviewStatus: z.enum(['approved', 'rejected']),
+    reviewerNote: z.string().trim().max(2_000).nullable().default(null),
   })
   .strict();
 

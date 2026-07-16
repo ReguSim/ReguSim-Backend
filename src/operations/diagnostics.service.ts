@@ -26,6 +26,7 @@ const TABLES = [
   'scenarios',
   'simulation_batches',
   'simulation_runs',
+  'simulation_run_traces',
   'reports',
   'chats',
   'chat_messages',

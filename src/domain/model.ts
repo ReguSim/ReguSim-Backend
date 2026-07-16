@@ -12,6 +12,15 @@ export interface Provenance {
 export type DataClassification = 'public' | 'internal' | 'confidential' | 'restricted';
 export type ProjectStatus = 'active' | 'archived';
 
+export type DocumentRole = 'context' | 'focus_regulation';
+
+export interface BaselineBinding {
+  packId: string;
+  version: string;
+  snapshotHash: string;
+  boundAt: string;
+}
+
 export interface Project {
   id: Id;
   name: string;
@@ -20,6 +29,8 @@ export interface Project {
   classification: DataClassification;
   retentionDays: number | null;
   status: ProjectStatus;
+  /** Immutable context-pack version pinned when the project was created. */
+  baselineBinding?: BaselineBinding;
   schemaVersion: number;
   createdAt: string;
   updatedAt: string;
@@ -44,6 +55,10 @@ export interface DocumentRecord {
   originalName: string;
   storedName: string;
   kind: DocumentKind;
+  /** Context enriches the project graph; focus regulation defines the simulated policy delta. */
+  role?: DocumentRole;
+  /** False only for legacy clients that omitted role before contract v2. */
+  roleDeclared?: boolean;
   sha256: string;
   sizeBytes: number;
   issuer: string | null;
@@ -62,6 +77,129 @@ export interface DocumentRecord {
   hasTextLayer: boolean | null;
   ocrGenerated: boolean;
   importedAt: string;
+}
+
+export type GraphOrigin = 'baseline' | 'project_context' | 'focus_regulation' | 'project_overlay';
+export type GraphReviewStatus = 'pending' | 'approved' | 'rejected';
+export type GraphChangeKind = 'added' | 'modified' | 'removed' | 'conflict' | 'unverified';
+
+export interface GraphSourceProvenance {
+  sourceType: 'context_pack' | 'document' | 'analyst' | 'template';
+  sourceId: string;
+  documentId: string | null;
+  passageId: string | null;
+  sourceLocator: SourceAnchor | null;
+  confidence: number;
+  issuer: string | null;
+  jurisdiction: string | null;
+  effectiveDate: string | null;
+  validFrom: string | null;
+  validTo: string | null;
+  version: string;
+  reviewStatus: GraphReviewStatus;
+}
+
+export interface ComposedGraphNode {
+  id: string;
+  kind: 'entity' | 'obligation' | 'concept';
+  label: string;
+  data: Record<string, unknown>;
+  origin: GraphOrigin;
+  changeStatus: GraphChangeKind | null;
+  provenance: GraphSourceProvenance[];
+}
+
+export interface ComposedGraphEdge {
+  id: string;
+  sourceNodeId: string;
+  targetNodeId: string;
+  type: string;
+  data: Record<string, unknown>;
+  origin: GraphOrigin;
+  changeStatus: GraphChangeKind | null;
+  provenance: GraphSourceProvenance[];
+}
+
+export interface GraphChangeOperation {
+  id: string;
+  action: 'add' | 'modify' | 'remove';
+  elementType: 'node' | 'edge';
+  elementId: string;
+  before: ComposedGraphNode | ComposedGraphEdge | null;
+  after: ComposedGraphNode | ComposedGraphEdge | null;
+  changeStatus: GraphChangeKind;
+  sourcePassageId: string;
+  /** Evidence from the document proposing this operation, including removals. */
+  provenance: GraphSourceProvenance[];
+  /** Fail-closed explanation for conflict/unverified operations. */
+  diagnostic: string | null;
+}
+
+export interface GraphChangeSet {
+  id: string;
+  projectId: string;
+  documentId: string;
+  baseline: BaselineBinding;
+  candidateIds: string[];
+  reviewStatus: GraphReviewStatus;
+  reviewerNote: string | null;
+  operations: GraphChangeOperation[];
+  createdAt: string;
+  reviewedAt: string | null;
+}
+
+export interface ProjectGraphOverlay {
+  id: string;
+  projectId: string;
+  changeSetId: string;
+  version: number;
+  operations: GraphChangeOperation[];
+  approvedAt: string;
+}
+
+export interface FocusRegulation {
+  id: string;
+  projectId: string;
+  documentId: string;
+  baseline: BaselineBinding;
+  status: 'processing' | 'ready' | 'failed';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PolicyDelta {
+  id: string;
+  projectId: string;
+  focusRegulationId: string;
+  documentId: string;
+  baseline: BaselineBinding;
+  candidateIds: string[];
+  reviewStatus: GraphReviewStatus;
+  reviewerNote: string | null;
+  operations: GraphChangeOperation[];
+  createdAt: string;
+  reviewedAt: string | null;
+}
+
+export interface ProjectGraphComposition {
+  projectId: string;
+  baseline: BaselineBinding;
+  approvedOverlayIds: string[];
+  approvedPolicyDeltaIds: string[];
+  nodes: ComposedGraphNode[];
+  edges: ComposedGraphEdge[];
+  pendingChangeSetCount: number;
+  pendingPolicyDeltaCount: number;
+  snapshotHash: string;
+  composedAt: string;
+}
+
+export interface SimulationSourceComposition {
+  baseline: BaselineBinding;
+  approvedOverlayIds: string[];
+  approvedPolicyDeltaIds: string[];
+  focusRegulationDocumentIds: string[];
+  graphSnapshotHash: string;
 }
 
 export interface Passage {
@@ -393,6 +531,10 @@ export interface SimulationSnapshot {
   applicationVersion: string;
   locale: string;
   timezone: string;
+  /** Canonical graph + provenance frozen for new snapshots; absent only in legacy records. */
+  graphComposition?: ProjectGraphComposition;
+  /** Compact source identity duplicated into the public run manifest. */
+  sourceComposition?: SimulationSourceComposition;
 }
 
 export interface SimulationRunResult {

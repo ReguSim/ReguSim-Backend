@@ -293,6 +293,142 @@ export const MIGRATIONS: Migration[] = [
         SET data_json = json_set(data_json, '$.schemaVersion', 3);
     `,
   },
+  {
+    version: 4,
+    name: 'versioned_baseline_graph_and_policy_delta',
+    sql: `
+      CREATE TABLE project_context_bindings (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL UNIQUE,
+        pack_id TEXT NOT NULL,
+        pack_version TEXT NOT NULL,
+        snapshot_hash TEXT NOT NULL,
+        data_json TEXT NOT NULL CHECK(json_valid(data_json)),
+        created_at TEXT NOT NULL,
+        FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+      ) STRICT;
+
+      CREATE TABLE graph_change_sets (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        document_id TEXT NOT NULL,
+        review_status TEXT NOT NULL CHECK(review_status IN ('pending', 'approved', 'rejected')),
+        data_json TEXT NOT NULL CHECK(json_valid(data_json)),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
+        FOREIGN KEY(document_id) REFERENCES documents(id) ON DELETE CASCADE
+      ) STRICT;
+
+      CREATE TABLE project_graph_overlays (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        change_set_id TEXT NOT NULL UNIQUE,
+        version INTEGER NOT NULL,
+        data_json TEXT NOT NULL CHECK(json_valid(data_json)),
+        created_at TEXT NOT NULL,
+        FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
+        FOREIGN KEY(change_set_id) REFERENCES graph_change_sets(id) ON DELETE CASCADE
+      ) STRICT;
+
+      CREATE TABLE focus_regulations (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        document_id TEXT NOT NULL UNIQUE,
+        status TEXT NOT NULL CHECK(status IN ('processing', 'ready', 'failed')),
+        data_json TEXT NOT NULL CHECK(json_valid(data_json)),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
+        FOREIGN KEY(document_id) REFERENCES documents(id) ON DELETE CASCADE
+      ) STRICT;
+
+      CREATE TABLE policy_deltas (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        focus_regulation_id TEXT NOT NULL,
+        document_id TEXT NOT NULL,
+        review_status TEXT NOT NULL CHECK(review_status IN ('pending', 'approved', 'rejected')),
+        data_json TEXT NOT NULL CHECK(json_valid(data_json)),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
+        FOREIGN KEY(focus_regulation_id) REFERENCES focus_regulations(id) ON DELETE CASCADE,
+        FOREIGN KEY(document_id) REFERENCES documents(id) ON DELETE CASCADE
+      ) STRICT;
+
+      CREATE TABLE source_provenance (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        object_type TEXT NOT NULL,
+        object_id TEXT NOT NULL,
+        data_json TEXT NOT NULL CHECK(json_valid(data_json)),
+        created_at TEXT NOT NULL,
+        FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+      ) STRICT;
+
+      CREATE INDEX idx_change_sets_project_status
+        ON graph_change_sets(project_id, review_status, created_at);
+      CREATE INDEX idx_overlays_project ON project_graph_overlays(project_id, version);
+      CREATE INDEX idx_focus_regulations_project ON focus_regulations(project_id, created_at);
+      CREATE INDEX idx_policy_deltas_project_status
+        ON policy_deltas(project_id, review_status, created_at);
+      CREATE INDEX idx_source_provenance_object
+        ON source_provenance(project_id, object_type, object_id);
+
+      UPDATE projects
+        SET data_json = json_set(data_json, '$.schemaVersion', 4);
+    `,
+  },
+  {
+    version: 5,
+    name: 'simulation_trace_retention',
+    sql: `
+      CREATE TABLE simulation_run_traces (
+        id TEXT PRIMARY KEY,
+        batch_id TEXT NOT NULL,
+        run_index INTEGER NOT NULL,
+        retention_reason TEXT NOT NULL
+          CHECK(retention_reason IN ('deterministic_sample', 'outlier', 'debug')),
+        data_json TEXT NOT NULL CHECK(json_valid(data_json)),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(batch_id, run_index),
+        FOREIGN KEY(batch_id) REFERENCES simulation_batches(id) ON DELETE CASCADE
+      ) STRICT;
+
+      CREATE INDEX idx_simulation_run_traces_batch
+        ON simulation_run_traces(batch_id, run_index);
+
+      UPDATE projects
+        SET data_json = json_set(data_json, '$.schemaVersion', 5);
+    `,
+  },
+  {
+    version: 6,
+    name: 'resumable_document_ingestion',
+    sql: `
+      CREATE TABLE document_import_checkpoints (
+        job_id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        document_id TEXT NOT NULL UNIQUE,
+        stage TEXT NOT NULL
+          CHECK(stage IN ('source_committed', 'parsing', 'parsed', 'indexing', 'indexed', 'completed')),
+        data_json TEXT NOT NULL CHECK(json_valid(data_json)),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY(job_id) REFERENCES jobs(id) ON DELETE CASCADE,
+        FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
+        FOREIGN KEY(document_id) REFERENCES documents(id) ON DELETE CASCADE
+      ) STRICT;
+
+      CREATE INDEX idx_document_import_checkpoints_recovery
+        ON document_import_checkpoints(project_id, stage, updated_at);
+
+      UPDATE projects
+        SET data_json = json_set(data_json, '$.schemaVersion', 6);
+    `,
+  },
 ];
 
 export const CURRENT_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

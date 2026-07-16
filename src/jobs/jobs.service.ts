@@ -9,7 +9,12 @@ export class JobsService implements OnModuleInit {
   constructor(private readonly databases: DatabaseManagerService) {}
 
   onModuleInit(): void {
+    this.recoverDocumentImports();
+  }
+
+  recoverDocumentImports(): Array<{ jobId: string; documentId: string }> {
     const completedAt = new Date().toISOString();
+    const resumable: Array<{ jobId: string; documentId: string }> = [];
     for (const projectId of this.databases.listProjectIds()) {
       const database = this.databases.get(projectId);
       const interrupted = readJsonRows<JobResponse>(
@@ -24,6 +29,52 @@ export class JobsService implements OnModuleInit {
       database.exec('BEGIN IMMEDIATE');
       try {
         for (const job of interrupted) {
+          if (job.type === 'document_import') {
+            const checkpoint = database
+              .prepare(
+                `SELECT document_id, stage FROM document_import_checkpoints
+                 WHERE job_id = ? AND project_id = ?`,
+              )
+              .get(job.id, projectId) as { document_id: string; stage: string } | undefined;
+            if (checkpoint?.stage === 'completed') {
+              const completed: JobResponse = {
+                ...job,
+                status: 'completed',
+                progress: 1,
+                phase: 'completed',
+                resultRef: checkpoint.document_id,
+                errorCode: null,
+                errorMessage: null,
+                completedAt,
+              };
+              update.run(completed.status, json(completed), completedAt, completed.id);
+              continue;
+            }
+            if (checkpoint && checkpoint.stage !== 'completed' && !job.cancelRequested) {
+              const recovered: JobResponse = {
+                ...job,
+                status: 'queued',
+                phase: `resume_${checkpoint.stage}`,
+                errorCode: null,
+                errorMessage: null,
+                startedAt: null,
+                completedAt: null,
+              };
+              update.run(recovered.status, json(recovered), completedAt, recovered.id);
+              resumable.push({ jobId: recovered.id, documentId: checkpoint.document_id });
+              continue;
+            }
+            if (checkpoint && job.cancelRequested) {
+              const cancelled: JobResponse = {
+                ...job,
+                status: 'cancelled',
+                phase: 'cancelled',
+                completedAt,
+              };
+              update.run(cancelled.status, json(cancelled), completedAt, cancelled.id);
+              continue;
+            }
+          }
           const recovered: JobResponse = {
             ...job,
             status: 'failed',
@@ -41,6 +92,7 @@ export class JobsService implements OnModuleInit {
         throw error;
       }
     }
+    return resumable;
   }
 
   create(projectId: string, type: JobType, phase = 'queued'): JobResponse {

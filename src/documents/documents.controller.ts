@@ -6,6 +6,7 @@ import {
   Headers,
   Param,
   Patch,
+  PayloadTooLargeException,
   Post,
   Query,
   Req,
@@ -36,54 +37,73 @@ export class DocumentsController {
     @Headers('idempotency-key') idempotencyKey?: string,
   ) {
     if (request.isMultipart()) {
-      const files: Array<{ filename: string; buffer: Buffer }> = [];
+      const files: Awaited<ReturnType<DocumentsService['stageUpload']>>[] = [];
       let manifestBody: unknown = null;
       let manifestSeen = false;
-      for await (const part of request.parts()) {
-        if (part.type === 'file') {
-          files.push({ filename: part.filename, buffer: await part.toBuffer() });
-        } else if (
-          part.fieldname === 'manifest' &&
-          typeof part.value === 'string' &&
-          !manifestSeen
-        ) {
-          manifestSeen = true;
-          try {
-            manifestBody = JSON.parse(part.value) as unknown;
-          } catch {
+      try {
+        for await (const part of request.parts()) {
+          if (part.type === 'file') {
+            const staged = await this.documents.stageUpload(
+              projectId,
+              part.filename,
+              part.mimetype,
+              part.file,
+            );
+            files.push(staged);
+            if (part.file.truncated) {
+              throw new PayloadTooLargeException({
+                code: 'FILE_TOO_LARGE',
+                message: 'Ukuran file melebihi batas upload yang dikonfigurasi.',
+              });
+            }
+          } else if (
+            part.fieldname === 'manifest' &&
+            typeof part.value === 'string' &&
+            !manifestSeen
+          ) {
+            manifestSeen = true;
+            try {
+              manifestBody = JSON.parse(part.value) as unknown;
+            } catch {
+              throw new BadRequestException({
+                code: 'INVALID_DOCUMENT_MANIFEST',
+                message: 'Field manifest bukan JSON yang valid.',
+              });
+            }
+          } else {
             throw new BadRequestException({
-              code: 'INVALID_DOCUMENT_MANIFEST',
-              message: 'Field manifest bukan JSON yang valid.',
+              code: 'UNEXPECTED_MULTIPART_PART',
+              message: 'Multipart hanya boleh memuat file dan satu field manifest.',
             });
           }
-        } else {
+        }
+        if (files.length === 0) {
           throw new BadRequestException({
-            code: 'UNEXPECTED_MULTIPART_PART',
-            message: 'Multipart hanya boleh memuat file dan satu field manifest.',
+            code: 'FILE_REQUIRED',
+            message: 'Multipart request tidak berisi file.',
           });
         }
+        const parsedManifest =
+          manifestBody === null ? null : parseSchema(documentManifestSchema, manifestBody);
+        const jobs: DocumentImportBatchResponse['jobs'] = files.map((file, fileIndex) =>
+          this.documents.queueStagedImport(
+            file,
+            idempotencyKey ? `${idempotencyKey}:${fileIndex}` : undefined,
+            (() => {
+              const entry = parsedManifest?.documents.find(
+                (candidate) => candidate.filename === file.originalName,
+              );
+              return entry?.role ?? entry?.metadata.role;
+            })(),
+          ),
+        );
+        const manifest = parsedManifest
+          ? this.documents.applyManifest(projectId, parsedManifest)
+          : null;
+        return envelope<DocumentImportBatchResponse>({ jobs, manifest });
+      } finally {
+        for (const file of files) this.documents.discardStagedUpload(file);
       }
-      if (files.length === 0) {
-        throw new BadRequestException({
-          code: 'FILE_REQUIRED',
-          message: 'Multipart request tidak berisi file.',
-        });
-      }
-      const parsedManifest =
-        manifestBody === null ? null : parseSchema(documentManifestSchema, manifestBody);
-      this.documents.validateImportBatch(projectId, files);
-      const jobs: DocumentImportBatchResponse['jobs'] = files.map((file, fileIndex) =>
-        this.documents.queueImport(
-          projectId,
-          file.filename,
-          file.buffer,
-          idempotencyKey ? `${idempotencyKey}:${fileIndex}` : undefined,
-        ),
-      );
-      const manifest = parsedManifest
-        ? this.documents.applyManifest(projectId, parsedManifest)
-        : null;
-      return envelope<DocumentImportBatchResponse>({ jobs, manifest });
     }
     const input = parseSchema(documentUploadSchema, request.body);
     if (!/^[a-zA-Z0-9+/]+={0,2}$/.test(input.contentBase64)) {
@@ -99,6 +119,7 @@ export class DocumentsController {
           input.filename,
           Buffer.from(input.contentBase64, 'base64'),
           idempotencyKey,
+          input.role,
         ),
       ],
       manifest: null,

@@ -54,6 +54,14 @@ export class SimulationsController {
   ) {
     return envelope(this.simulations.getTrace(simulationId, parseRunIndex(runIndex)));
   }
+
+  @Post('simulations/:simulationId/traces/:runIndex/regenerate')
+  regenerateTrace(
+    @Param('simulationId') simulationId: string,
+    @Param('runIndex') runIndex: string,
+  ) {
+    return envelope(this.simulations.regenerateTrace(simulationId, parseRunIndex(runIndex)));
+  }
 }
 
 function parseRunIndex(value: string | undefined): number {
