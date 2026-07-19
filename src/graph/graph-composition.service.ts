@@ -143,15 +143,34 @@ export class GraphCompositionService {
     return transaction(database, () => {
       const current = this.find<PolicyDelta>('policy_deltas', projectId, policyDeltaId);
       this.assertPending(current.reviewStatus);
+      let excludedUnverifiedCandidateIds = new Set<string>();
+      let candidates: CompilerCandidate[];
       if (input.reviewStatus === 'approved') {
         const currentCandidates = current.candidateIds.map((candidateId) =>
           this.findCandidate(projectId, candidateId),
         );
-        this.assertPolicyDeltaResolved(
-          this.policyOperationsFor(projectId, currentCandidates, 'pending'),
+        const candidateOperations = currentCandidates.map((candidate) => ({
+          candidate,
+          operations: this.policyOperationsFor(projectId, [candidate], 'pending'),
+        }));
+        this.assertPolicyDeltaConflictsResolved(
+          candidateOperations.flatMap(({ operations }) => operations),
         );
+        excludedUnverifiedCandidateIds = new Set(
+          candidateOperations
+            .filter(({ operations }) => operations.some(({ changeStatus }) => changeStatus === 'unverified'))
+            .map(({ candidate }) => candidate.id),
+        );
+        candidates = this.reviewCandidates(
+          projectId,
+          current.candidateIds,
+          input,
+          excludedUnverifiedCandidateIds,
+        );
+      } else {
+        candidates = this.reviewCandidates(projectId, current.candidateIds, input);
       }
-      const candidates = this.reviewCandidates(projectId, current.candidateIds, input);
+      const acceptedCandidates = candidates.filter(({ reviewStatus }) => reviewStatus === 'accepted');
       const reviewedAt = new Date().toISOString();
       const updated: PolicyDelta = {
         ...current,
@@ -159,7 +178,7 @@ export class GraphCompositionService {
         reviewerNote: input.reviewerNote,
         operations:
           input.reviewStatus === 'approved'
-            ? this.policyOperationsFor(projectId, candidates, 'approved')
+            ? this.policyOperationsFor(projectId, acceptedCandidates, 'approved')
             : current.operations,
         reviewedAt,
       };
@@ -174,9 +193,103 @@ export class GraphCompositionService {
         objectId: policyDeltaId,
         before: current,
         after: updated,
-        details: { operationCount: updated.operations.length },
+        details: {
+          operationCount: updated.operations.length,
+          acceptedCandidateCount: acceptedCandidates.length,
+          excludedUnverifiedCandidateCount: excludedUnverifiedCandidateIds.size,
+        },
       });
       return updated;
+    });
+  }
+
+  /**
+   * Applies the conservative Quick Simulation rule: only candidates whose
+   * policy operations are both verified and non-ambiguous are materialized.
+   * Ambiguous/unverified candidates remain auditable as rejected extraction
+   * candidates and are reported to the caller; they never become graph facts.
+   */
+  approvePolicyDeltaForQuick(projectId: string, policyDeltaId: string): {
+    delta: PolicyDelta;
+    excluded: Array<{ candidateId: string; code: 'unverified' | 'conflict'; message: string }>;
+  } {
+    this.projects.assertMutable(projectId);
+    this.ensureProposals(projectId);
+    const database = this.databases.get(projectId);
+    return transaction(database, () => {
+      const current = this.find<PolicyDelta>('policy_deltas', projectId, policyDeltaId);
+      if (current.reviewStatus === 'approved') return { delta: current, excluded: [] };
+      this.assertPending(current.reviewStatus);
+      const candidates = current.candidateIds.map((candidateId) =>
+        this.findCandidate(projectId, candidateId),
+      );
+      const proposed = this.policyOperationsFor(projectId, candidates, 'pending');
+      const excluded: Array<{
+        candidateId: string;
+        code: 'unverified' | 'conflict';
+        message: string;
+      }> = [];
+      for (const candidate of candidates) {
+        const operations = proposed.filter((operation) => operation.id.includes(candidate.id));
+        const conflict = operations.find((operation) => operation.changeStatus === 'conflict');
+        const unverified = operations.find((operation) => operation.changeStatus === 'unverified');
+        if (conflict) {
+          excluded.push({
+            candidateId: candidate.id,
+            code: 'conflict',
+            message: conflict.diagnostic ?? 'Identitas atau aturan tidak dapat dicocokkan secara unik.',
+          });
+          continue;
+        }
+        if (unverified || operations.length === 0) {
+          excluded.push({
+            candidateId: candidate.id,
+            code: 'unverified',
+            message:
+              unverified?.diagnostic ??
+              'Evidence kandidat belum cukup untuk membentuk policy delta otomatis.',
+          });
+        }
+      }
+      const excludedIds = new Set(excluded.map(({ candidateId }) => candidateId));
+      const reviewed = this.reviewCandidates(
+        projectId,
+        current.candidateIds,
+        {
+          reviewStatus: 'approved',
+          reviewerNote:
+            'Quick Simulation otomatis hanya memasukkan evidence terverifikasi dan tidak ambigu; kandidat lain tersedia untuk review analis.',
+        },
+        excludedIds,
+      );
+      const accepted = reviewed.filter((candidate) => candidate.reviewStatus === 'accepted');
+      const reviewedAt = new Date().toISOString();
+      const updated: PolicyDelta = {
+        ...current,
+        reviewStatus: 'approved',
+        reviewerNote:
+          'Disiapkan otomatis untuk Quick Simulation; lihat audit untuk kandidat yang dikecualikan.',
+        operations: this.policyOperationsFor(projectId, accepted, 'approved'),
+        reviewedAt,
+      };
+      database
+        .prepare(
+          'UPDATE policy_deltas SET review_status = ?, data_json = ?, updated_at = ? WHERE id = ?',
+        )
+        .run(updated.reviewStatus, json(updated), reviewedAt, updated.id);
+      this.audit.append(projectId, {
+        action: 'policy_delta.quick_auto_scoped',
+        objectType: 'policy_delta',
+        objectId: updated.id,
+        before: current,
+        after: updated,
+        details: {
+          acceptedCandidateCount: accepted.length,
+          excludedUnverifiedCandidateCount: excluded.filter(({ code }) => code === 'unverified').length,
+          excludedConflictCandidateCount: excluded.filter(({ code }) => code === 'conflict').length,
+        },
+      });
+      return { delta: updated, excluded };
     });
   }
 
@@ -410,11 +523,15 @@ export class GraphCompositionService {
     projectId: string,
     candidateIds: string[],
     input: ReviewInput,
+    rejectedCandidateIds = new Set<string>(),
   ): CompilerCandidate[] {
     const result: CompilerCandidate[] = [];
     for (const candidateId of candidateIds) {
       const current = this.findCandidate(projectId, candidateId);
-      const desired = input.reviewStatus === 'approved' ? 'accepted' : 'rejected';
+      const desired =
+        input.reviewStatus === 'approved' && !rejectedCandidateIds.has(candidateId)
+          ? 'accepted'
+          : 'rejected';
       if (current.reviewStatus === 'pending') {
         result.push(
           this.compiler.review(
@@ -600,15 +717,15 @@ export class GraphCompositionService {
     return { nodes, edges };
   }
 
-  private assertPolicyDeltaResolved(operations: GraphChangeOperation[]): void {
-    const unresolved = operations.filter((operation) => isUnresolved(operation.changeStatus));
-    if (unresolved.length === 0) return;
+  private assertPolicyDeltaConflictsResolved(operations: GraphChangeOperation[]): void {
+    const conflicts = operations.filter(({ changeStatus }) => changeStatus === 'conflict');
+    if (conflicts.length === 0) return;
     throw new ConflictException({
       code: 'POLICY_DELTA_REQUIRES_RESOLUTION',
       message:
-        'Policy delta belum dapat disetujui karena masih memiliki conflict atau evidence yang belum terverifikasi.',
+        'Policy delta belum dapat disetujui karena masih memiliki conflict identitas atau aturan yang ambigu.',
       details: {
-        operations: unresolved.map((operation) => ({
+        operations: conflicts.map((operation) => ({
           operationId: operation.id,
           changeStatus: operation.changeStatus,
           sourcePassageId: operation.sourcePassageId,

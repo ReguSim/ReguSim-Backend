@@ -22,9 +22,7 @@ const expected: ExpectedGoldSet = {
       anchorContains: 'Pasal 6',
     },
   ],
-  requiredRelationships: [
-    { source: 'Regulator', target: 'Penyelenggara', type: 'supervises' },
-  ],
+  requiredRelationships: [{ source: 'Regulator', target: 'Penyelenggara', type: 'supervises' }],
   aliasCases: [{ alias: 'Penyelenggara Layanan', canonical: 'Penyelenggara' }],
 };
 

@@ -429,6 +429,64 @@ export const MIGRATIONS: Migration[] = [
         SET data_json = json_set(data_json, '$.schemaVersion', 6);
     `,
   },
+  {
+    version: 7,
+    name: 'resumable_compiler_and_embedding_jobs',
+    sql: `
+      CREATE TABLE compiler_job_checkpoints (
+        job_id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        stage TEXT NOT NULL CHECK(stage IN ('queued', 'extracting', 'completed')),
+        data_json TEXT NOT NULL CHECK(json_valid(data_json)),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY(job_id) REFERENCES jobs(id) ON DELETE CASCADE,
+        FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+      ) STRICT;
+
+      CREATE TABLE embedding_index_checkpoints (
+        job_id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        stage TEXT NOT NULL CHECK(stage IN ('queued', 'indexing', 'rebuilding', 'completed')),
+        data_json TEXT NOT NULL CHECK(json_valid(data_json)),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY(job_id) REFERENCES jobs(id) ON DELETE CASCADE,
+        FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+      ) STRICT;
+
+      CREATE INDEX idx_compiler_job_checkpoints_recovery
+        ON compiler_job_checkpoints(project_id, stage, updated_at);
+      CREATE INDEX idx_embedding_index_checkpoints_recovery
+        ON embedding_index_checkpoints(project_id, stage, updated_at);
+
+      UPDATE projects
+        SET data_json = json_set(data_json, '$.schemaVersion', 7);
+    `,
+  },
+  {
+    version: 8,
+    name: 'quick_simulation_preparations',
+    sql: `
+      CREATE TABLE quick_simulation_preparations (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        input_hash TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('awaiting_documents', 'compiling', 'ready', 'blocked')),
+        data_json TEXT NOT NULL CHECK(json_valid(data_json)),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(project_id, input_hash),
+        FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+      ) STRICT;
+
+      CREATE INDEX idx_quick_preparations_project_updated
+        ON quick_simulation_preparations(project_id, updated_at);
+
+      UPDATE projects
+        SET data_json = json_set(data_json, '$.schemaVersion', 8);
+    `,
+  },
 ];
 
 export const CURRENT_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

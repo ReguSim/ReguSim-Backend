@@ -193,7 +193,7 @@ describe('versioned baseline and reviewed graph composition', () => {
     ).toThrow(/belum dapat disetujui/iu);
   });
 
-  it('marks insufficient extraction evidence as unverified and blocks approval', () => {
+  it('excludes insufficient extraction evidence while approving verified policy-delta candidates', () => {
     const focus = seedDocumentAndCandidate(databases, projectId, 'focus_regulation', {
       extractionConfidence: 0.4,
       validationIssues: ['low_confidence_review_required'],
@@ -204,12 +204,19 @@ describe('versioned baseline and reviewed graph composition', () => {
       true,
     );
     expect(delta.operations.every((operation) => operation.diagnostic)).toBe(true);
-    expect(() =>
-      graph.reviewPolicyDelta(projectId, delta.id, {
-        reviewStatus: 'approved',
-        reviewerNote: 'Tidak boleh lolos.',
-      }),
-    ).toThrow(/belum dapat disetujui/iu);
+    const approved = graph.reviewPolicyDelta(projectId, delta.id, {
+      reviewStatus: 'approved',
+      reviewerNote: 'Evidence tidak cukup dikecualikan dari snapshot.',
+    });
+    expect(approved.reviewStatus).toBe('approved');
+    expect(approved.operations).toEqual([]);
+    expect(
+      readJsonRow<CompilerCandidate>(
+        databases.get(projectId),
+        'SELECT data_json FROM compiler_candidates WHERE id = ?',
+        delta.candidateIds[0]!,
+      ),
+    ).toMatchObject({ reviewStatus: 'rejected' });
   });
 
   it('does not infer removal without explicit repeal evidence', () => {

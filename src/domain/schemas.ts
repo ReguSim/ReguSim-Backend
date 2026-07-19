@@ -5,6 +5,16 @@ const nonEmpty = z.string().trim().min(1);
 const id = z.string().uuid();
 export const documentRoleSchema = z.enum(['context', 'focus_regulation']);
 
+export const quickSimulationOptionsSchema = z
+  .object({
+    runCount: z.union([z.literal(100), z.literal(200), z.literal(500), z.literal(1000)]).default(200),
+    horizonDays: z.union([z.literal(30), z.literal(90), z.literal(180)]).default(90),
+    profile: z.enum(['balanced', 'deadline_pressure', 'implementation_stress', 'edge_case_coverage']).default('balanced'),
+  })
+  .strict();
+
+export const quickSimulationRunSchema = z.object({ preparationId: id }).strict();
+
 export const provenanceSchema = z
   .object({
     kind: z.enum(['evidence', 'analyst', 'template', 'derived']),
@@ -236,10 +246,25 @@ export const stakeholderObligationSchema = z
 export const obligationUpdateSchema = z
   .object({
     name: nonEmpty.max(500),
+    modality: z
+      .enum([
+        'obligation',
+        'prohibition',
+        'right',
+        'authority',
+        'definition',
+        'exception',
+        'sanction',
+        'other',
+      ])
+      .optional(),
     action: nonEmpty.max(2_000),
     object: z.string().trim().max(2_000).nullable(),
     trigger: z.string().trim().max(2_000).nullable(),
     deadline: z.string().trim().max(500).nullable(),
+    frequency: z.string().trim().max(500).nullable().optional(),
+    threshold: z.string().trim().max(500).nullable().optional(),
+    sector: z.string().trim().max(500).nullable().optional(),
     exception: z.string().trim().max(2_000).nullable(),
     sanctionOrConsequence: z.string().trim().max(2_000).nullable(),
     provenance: provenanceSchema,

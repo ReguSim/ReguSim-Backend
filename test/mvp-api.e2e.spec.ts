@@ -438,6 +438,12 @@ describe('B2G MVP local API', () => {
     ).toMatchObject({
       stakeholderName: 'Penyelenggara',
     });
+    expect(results.impactMap).toMatchObject({
+      methodologyVersion: 'regusim-rule-impact/1.0',
+      stakeholders: expect.arrayContaining([
+        expect.objectContaining({ stakeholderId: regulated.id, simulationCoverage: 'modeled' }),
+      ]),
+    });
     expect(results.drivers.sensitivity.commonSeedSequence).toBe(true);
     expect(results.drivers.sensitivity.totalAdditionalRuns).toBeLessThanOrEqual(
       results.drivers.sensitivity.maximumAdditionalRuns,

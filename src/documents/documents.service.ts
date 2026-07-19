@@ -79,6 +79,7 @@ interface DocumentImportCheckpoint {
   parsedArtifact: string | null;
   parsedArtifactSha256: string | null;
   passageCount: number;
+  indexedPassageCount: number;
   attemptCount: number;
   maxAttempts: number;
   lastError: string | null;
@@ -584,6 +585,7 @@ export class DocumentsService implements OnModuleInit {
       parsedArtifact: null,
       parsedArtifactSha256: null,
       passageCount: 0,
+      indexedPassageCount: 0,
       attemptCount: 0,
       maxAttempts: 3,
       lastError: null,
@@ -622,6 +624,7 @@ export class DocumentsService implements OnModuleInit {
         | 'parsedArtifact'
         | 'parsedArtifactSha256'
         | 'passageCount'
+        | 'indexedPassageCount'
         | 'attemptCount'
         | 'lastError'
       >
@@ -703,6 +706,7 @@ export class DocumentsService implements OnModuleInit {
             parsedArtifact: null,
             parsedArtifactSha256: null,
             passageCount: 0,
+            indexedPassageCount: 0,
             lastError: 'Parsed checkpoint tidak valid; parsing diulang dari source immutable.',
           });
           parsed = await this.parseAndCheckpoint(document, checkpoint, sourcePath);
@@ -719,39 +723,58 @@ export class DocumentsService implements OnModuleInit {
       checkpoint = this.updateImportCheckpoint(checkpoint, { stage: 'indexing', lastError: null });
       this.jobs.progress(jobId, 0.75, 'indexing_passages');
       const database = this.databases.get(projectId);
-      transaction(database, () => {
+      const indexedPassageCount = checkpoint.indexedPassageCount ?? 0;
+      if (indexedPassageCount === 0) {
         database
           .prepare(
             'DELETE FROM passages_fts WHERE passage_id IN (SELECT id FROM passages WHERE document_id = ?)',
           )
           .run(documentId);
         database.prepare('DELETE FROM passages WHERE document_id = ?').run(documentId);
-        const insertPassage = database.prepare(
-          `INSERT INTO passages(id, project_id, document_id, ordinal, text, hierarchy_json, anchor_json)
+      }
+      for (let start = indexedPassageCount; start < parsed.passages.length; start += 250) {
+        const batch = parsed.passages.slice(start, start + 250);
+        transaction(database, () => {
+          const insertPassage = database.prepare(
+            `INSERT INTO passages(id, project_id, document_id, ordinal, text, hierarchy_json, anchor_json)
            VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        );
-        const insertFts = database.prepare(
-          'INSERT INTO passages_fts(passage_id, document_id, text, hierarchy) VALUES (?, ?, ?, ?)',
-        );
-        for (const parsedPassage of parsed.passages) {
-          const passageId = stablePassageId(documentId, parsedPassage.ordinal);
-          const anchor = { ...parsedPassage.anchor, documentId };
-          insertPassage.run(
-            passageId,
-            projectId,
-            documentId,
-            parsedPassage.ordinal,
-            parsedPassage.text,
-            json(parsedPassage.hierarchy),
-            json(anchor),
           );
-          insertFts.run(
-            passageId,
-            documentId,
-            parsedPassage.text,
-            parsedPassage.hierarchy.join(' / '),
+          const insertFts = database.prepare(
+            'INSERT INTO passages_fts(passage_id, document_id, text, hierarchy) VALUES (?, ?, ?, ?)',
           );
-        }
+          for (const parsedPassage of batch) {
+            const passageId = stablePassageId(documentId, parsedPassage.ordinal);
+            const anchor = { ...parsedPassage.anchor, documentId };
+            insertPassage.run(
+              passageId,
+              projectId,
+              documentId,
+              parsedPassage.ordinal,
+              parsedPassage.text,
+              json(parsedPassage.hierarchy),
+              json(anchor),
+            );
+            insertFts.run(
+              passageId,
+              documentId,
+              parsedPassage.text,
+              parsedPassage.hierarchy.join(' / '),
+            );
+          }
+        });
+        checkpoint = this.updateImportCheckpoint(checkpoint, {
+          stage: 'indexing',
+          indexedPassageCount: start + batch.length,
+          lastError: null,
+        });
+        this.jobs.progress(
+          jobId,
+          0.75 + ((start + batch.length) / Math.max(parsed.passages.length, 1)) * 0.2,
+          `indexing_passages:${start + batch.length}/${parsed.passages.length}`,
+        );
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+      transaction(database, () => {
         const updated: DocumentRecord = {
           ...document,
           status: parsed.hasTextLayer ? 'ready' : 'needs_review',
@@ -766,6 +789,7 @@ export class DocumentsService implements OnModuleInit {
         checkpoint = this.updateImportCheckpoint(checkpoint, {
           stage: 'indexed',
           passageCount: parsed.passages.length,
+          indexedPassageCount: parsed.passages.length,
           lastError: null,
         });
       });
@@ -808,8 +832,7 @@ export class DocumentsService implements OnModuleInit {
       lastError: null,
     });
     this.jobs.progress(current.jobId, 0.2, 'parsing_structure');
-    const buffer = readFileSync(sourcePath);
-    const parsed = await this.parser.parse(document.kind, buffer);
+    const parsed = await this.parser.parseFile(document.kind, sourcePath);
     this.jobs.progress(current.jobId, 0.5, 'chunking_passages');
     const artifact = this.persistParsedArtifact(checkpoint, parsed);
     checkpoint = this.updateImportCheckpoint(checkpoint, {

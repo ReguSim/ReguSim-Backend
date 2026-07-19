@@ -26,7 +26,12 @@ import { ProjectsService } from '../projects/projects.service';
 import { ScenariosService } from '../scenarios/scenarios.service';
 import { runDiscreteEventSimulation } from '../simulation/engine';
 import { aggregateRuns } from '../simulation/monte-carlo';
-import { analyzeOneAtATimeSensitivity, notPerformedSensitivity } from '../simulation/sensitivity';
+import {
+  analyzeOneAtATimeSensitivity,
+  HARD_SENSITIVITY_FACTOR_CAP,
+  HARD_SENSITIVITY_RUN_CAP_PER_ARM,
+  notPerformedSensitivity,
+} from '../simulation/sensitivity';
 import { SimulationBatchExecutor } from './simulation-batch.executor';
 import { stableHash } from './stable-hash';
 import { buildSimulationResults } from './simulation-results';
@@ -379,6 +384,7 @@ export class SimulationsService implements OnModuleInit {
         now,
         now,
       );
+    this.databases.registerResource('simulation_batches', batch.id, batch.projectId);
     this.audit.append(batch.projectId, {
       action: 'simulation.batch_created',
       objectType: 'simulation_batch',
@@ -436,6 +442,7 @@ export class SimulationsService implements OnModuleInit {
         });
       } else {
         this.jobs.progress(batch.jobId, 0.8, 'sensitivity:preparing');
+        const highCoverage = isEdgeCaseCoverage(batch.snapshot);
         const sensitivity = await analyzeOneAtATimeSensitivity(
           batch.snapshot,
           runs,
@@ -450,6 +457,13 @@ export class SimulationsService implements OnModuleInit {
             return { runs: armRuns, cancelled: armExecution.cancelled };
           },
           {
+            ...(highCoverage
+              ? {
+                  maxFactors: HARD_SENSITIVITY_FACTOR_CAP,
+                  maxRunsPerArm: HARD_SENSITIVITY_RUN_CAP_PER_ARM,
+                  fixedPerturbation: 0.35,
+                }
+              : {}),
             shouldCancel: () => this.jobs.isCancellationRequested(batch.jobId),
             onProgress: (completedArms, totalArms) => {
               this.jobs.progress(
@@ -746,6 +760,12 @@ export class SimulationsService implements OnModuleInit {
   private notFound(code: string, message: string): NotFoundException {
     return new NotFoundException({ code, message });
   }
+}
+
+function isEdgeCaseCoverage(snapshot: SimulationSnapshot): boolean {
+  return snapshot.scenario.parameters.some(
+    ({ provenance }) => provenance.note?.includes('profile edge_case_coverage') === true,
+  );
 }
 
 function preferredTraceReason(

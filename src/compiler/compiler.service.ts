@@ -1,4 +1,10 @@
-import { ConflictException, Injectable, NotFoundException, Optional } from '@nestjs/common';
+import {
+  ConflictException,
+  Injectable,
+  NotFoundException,
+  Optional,
+  type OnModuleInit,
+} from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
 import type { z } from 'zod';
 import { z as schema } from 'zod';
@@ -28,6 +34,28 @@ import { ProjectsService } from '../projects/projects.service';
 import { ExactVectorIndex } from '../retrieval/exact-vector-index';
 
 type ReviewCandidateInput = z.infer<typeof reviewCandidateSchema>;
+
+type CompilerCheckpointStage = 'queued' | 'extracting' | 'completed';
+
+interface CompilerJobCheckpoint {
+  jobId: string;
+  projectId: string;
+  stage: CompilerCheckpointStage;
+  lastPassageId: string | null;
+  processedPassages: number;
+  totalPassages: number;
+  candidateCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** Internal scope used by Quick Simulation. The public evidence endpoint keeps
+ * its strict all-candidates-reviewed behaviour. */
+export interface EvidenceFreezeOptions {
+  candidateIds?: readonly string[];
+}
+
+const COMPILER_PASSAGE_BATCH_SIZE = 8;
 
 const llmClauseSchema = schema
   .object({
@@ -64,8 +92,9 @@ const llmClauseSchema = schema
   .strict();
 
 @Injectable()
-export class CompilerService {
+export class CompilerService implements OnModuleInit {
   private readonly vectorIndex: ExactVectorIndex;
+  private readonly activeJobs = new Set<string>();
 
   constructor(
     private readonly databases: DatabaseManagerService,
@@ -79,6 +108,12 @@ export class CompilerService {
     this.vectorIndex = vectorIndex ?? new ExactVectorIndex(databases);
   }
 
+  onModuleInit(): void {
+    for (const recovered of this.jobs.recoverCompilerJobs()) {
+      this.schedule(recovered.projectId, recovered.jobId);
+    }
+  }
+
   queue(projectId: string, idempotencyKey?: string) {
     this.projects.assertMutable(projectId);
     return this.projects.withIdempotency(
@@ -87,9 +122,8 @@ export class CompilerService {
       idempotencyKey,
       () => {
         const job = this.jobs.create(projectId, 'compiler');
-        setImmediate(() => {
-          void this.process(projectId, job.id);
-        });
+        this.createCheckpoint(projectId, job.id);
+        this.schedule(projectId, job.id);
         return { id: job.id, value: job };
       },
       (jobId) => this.jobs.get(jobId),
@@ -195,18 +229,37 @@ export class CompilerService {
     return updated;
   }
 
-  freezeEvidence(projectId: string): EvidenceSnapshotResponse {
+  freezeEvidence(
+    projectId: string,
+    options: EvidenceFreezeOptions = {},
+  ): EvidenceSnapshotResponse {
     this.projects.assertMutable(projectId);
     const database = this.databases.get(projectId);
     const candidates = this.list(projectId);
-    const pending = candidates.filter((candidate) => candidate.reviewStatus === 'pending');
+    const selectedIds = options.candidateIds ? new Set(options.candidateIds) : null;
+    if (selectedIds && selectedIds.size === 0) {
+      throw new ConflictException({
+        code: 'NO_ACCEPTED_EVIDENCE',
+        message: 'Quick Simulation belum memiliki candidate evidence terverifikasi.',
+      });
+    }
+    const selected = selectedIds
+      ? candidates.filter((candidate) => selectedIds.has(candidate.id))
+      : candidates;
+    if (selectedIds && selected.length !== selectedIds.size) {
+      throw new ConflictException({
+        code: 'QUICK_EVIDENCE_CANDIDATE_NOT_FOUND',
+        message: 'Candidate evidence Quick Simulation tidak lagi tersedia.',
+      });
+    }
+    const pending = selected.filter((candidate) => candidate.reviewStatus === 'pending');
     if (pending.length > 0) {
       throw new ConflictException({
         code: 'COMPILER_REVIEW_INCOMPLETE',
         message: `${pending.length} candidate masih menunggu review.`,
       });
     }
-    const accepted = candidates.filter((candidate) => candidate.reviewStatus === 'accepted');
+    const accepted = selected.filter((candidate) => candidate.reviewStatus === 'accepted');
     if (accepted.length === 0) {
       throw new ConflictException({
         code: 'NO_ACCEPTED_EVIDENCE',
@@ -346,64 +399,72 @@ export class CompilerService {
       objectType: 'evidence_snapshot',
       objectId: version,
       after: snapshot,
-      details: { acceptedCandidateCount: accepted.length, documentCount: documentHashes.length },
+      details: {
+        acceptedCandidateCount: accepted.length,
+        documentCount: documentHashes.length,
+        scope: selectedIds ? 'quick_simulation' : 'all_reviewed_candidates',
+      },
     });
     return snapshot;
   }
 
+  private schedule(projectId: string, jobId: string): void {
+    setImmediate(() => {
+      void this.process(projectId, jobId);
+    });
+  }
+
   private async process(projectId: string, jobId: string): Promise<void> {
-    this.jobs.start(jobId, 'loading_passages');
+    if (this.activeJobs.has(jobId)) return;
+    this.activeJobs.add(jobId);
     try {
-      const passages = this.readPassages(projectId);
-      if (passages.length === 0) {
+      let checkpoint = this.getCheckpoint(projectId, jobId);
+      const wasResumed = checkpoint.lastPassageId !== null;
+      if (checkpoint.stage === 'completed') {
+        this.jobs.complete(jobId, projectId);
+        return;
+      }
+      const totalPassages = checkpoint.totalPassages || this.countPassages(projectId);
+      if (totalPassages === 0) {
         throw new Error('Tidak ada passage yang dapat dikompilasi.');
       }
-      const existing = new Set(
-        this.list(projectId).map((candidate) => candidateFingerprint(candidate)),
-      );
-      const database = this.databases.get(projectId);
-      let created = 0;
-      for (let index = 0; index < passages.length; index += 1) {
+      checkpoint = this.updateCheckpoint(checkpoint, {
+        stage: 'extracting',
+        totalPassages,
+      });
+      this.jobs.start(jobId, 'extracting_candidates');
+      while (true) {
         if (this.jobs.isCancellationRequested(jobId)) {
           this.jobs.cancel(jobId);
           return;
         }
-        const passage = passages[index]!;
-        const extracted = await this.extractPassage(passage);
-        for (const draft of extracted) {
-          const candidate = createCandidate(projectId, passage, draft);
-          const fingerprint = candidateFingerprint(candidate);
-          if (existing.has(fingerprint)) {
-            continue;
+        const passages = this.readPassageBatch(projectId, checkpoint.lastPassageId);
+        if (passages.length === 0) break;
+        for (const passage of passages) {
+          if (this.jobs.isCancellationRequested(jobId)) {
+            this.jobs.cancel(jobId);
+            return;
           }
-          existing.add(fingerprint);
-          database
-            .prepare(
-              `INSERT INTO compiler_candidates(
-                id, project_id, passage_id, review_status, data_json, created_at, updated_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-            )
-            .run(
-              candidate.id,
-              projectId,
-              passage.id,
-              candidate.reviewStatus,
-              json(candidate),
-              candidate.createdAt,
-              candidate.createdAt,
-            );
-          created += 1;
+          const extracted = await this.extractPassage(passage);
+          checkpoint = this.persistPassageResult(projectId, checkpoint, passage, extracted);
+          this.jobs.progress(
+            jobId,
+            Math.min(0.99, checkpoint.processedPassages / checkpoint.totalPassages),
+            `extracting_candidates:${checkpoint.processedPassages}/${checkpoint.totalPassages}`,
+          );
         }
-        if (index % 10 === 0 || index === passages.length - 1) {
-          this.jobs.progress(jobId, (index + 1) / passages.length, 'extracting_candidates');
-          await new Promise<void>((resolve) => setImmediate(resolve));
-        }
+        await new Promise<void>((resolve) => setImmediate(resolve));
       }
+      checkpoint = this.updateCheckpoint(checkpoint, { stage: 'completed' });
       this.audit.append(projectId, {
         action: 'compiler.completed',
         objectType: 'compiler_job',
         objectId: jobId,
-        details: { passageCount: passages.length, candidateCount: created },
+        details: {
+          passageCount: checkpoint.processedPassages,
+          candidateCount: checkpoint.candidateCount,
+          resumed: wasResumed,
+        },
       });
       this.jobs.complete(jobId, projectId);
     } catch (error) {
@@ -412,6 +473,8 @@ export class CompilerService {
         'COMPILER_FAILED',
         error instanceof Error ? error.message : 'Compiler gagal.',
       );
+    } finally {
+      this.activeJobs.delete(jobId);
     }
   }
 
@@ -425,7 +488,7 @@ export class CompilerService {
     }
     const generated = await this.model.generateStructured(
       CLAUSE_EXTRACTION_PROMPT,
-      renderPrompt(CLAUSE_EXTRACTION_PROMPT, { PASSAGE_TEXT: passage.text.slice(0, 12_000) }),
+      renderPrompt(CLAUSE_EXTRACTION_PROMPT, { PASSAGE_TEXT: promptExcerpt(passage.text) }),
       llmClauseSchema,
       Number.parseInt(createHash('sha256').update(passage.id).digest('hex').slice(0, 8), 16),
     );
@@ -441,16 +504,133 @@ export class CompilerService {
     return mergeDrafts(deterministic, llmDrafts);
   }
 
-  private readPassages(projectId: string): Passage[] {
+  private createCheckpoint(projectId: string, jobId: string): CompilerJobCheckpoint {
+    const now = new Date().toISOString();
+    const checkpoint: CompilerJobCheckpoint = {
+      jobId,
+      projectId,
+      stage: 'queued',
+      lastPassageId: null,
+      processedPassages: 0,
+      totalPassages: 0,
+      candidateCount: 0,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.databases
+      .get(projectId)
+      .prepare(
+        `INSERT INTO compiler_job_checkpoints(
+          job_id, project_id, stage, data_json, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(jobId, projectId, checkpoint.stage, json(checkpoint), now, now);
+    return checkpoint;
+  }
+
+  private getCheckpoint(projectId: string, jobId: string): CompilerJobCheckpoint {
+    const checkpoint = readJsonRow<CompilerJobCheckpoint>(
+      this.databases.get(projectId),
+      'SELECT data_json FROM compiler_job_checkpoints WHERE job_id = ? AND project_id = ?',
+      jobId,
+      projectId,
+    );
+    if (!checkpoint) throw new Error('Checkpoint compiler tidak ditemukan.');
+    return checkpoint;
+  }
+
+  private updateCheckpoint(
+    current: CompilerJobCheckpoint,
+    patch: Partial<
+      Pick<
+        CompilerJobCheckpoint,
+        'stage' | 'lastPassageId' | 'processedPassages' | 'totalPassages' | 'candidateCount'
+      >
+    >,
+  ): CompilerJobCheckpoint {
+    const updated: CompilerJobCheckpoint = {
+      ...current,
+      ...patch,
+      updatedAt: new Date().toISOString(),
+    };
+    this.databases
+      .get(current.projectId)
+      .prepare(
+        `UPDATE compiler_job_checkpoints
+         SET stage = ?, data_json = ?, updated_at = ? WHERE job_id = ?`,
+      )
+      .run(updated.stage, json(updated), updated.updatedAt, updated.jobId);
+    return updated;
+  }
+
+  private persistPassageResult(
+    projectId: string,
+    current: CompilerJobCheckpoint,
+    passage: Passage,
+    drafts: CandidateDraft[],
+  ): CompilerJobCheckpoint {
+    const database = this.databases.get(projectId);
+    return transaction(database, () => {
+      const existing = new Set(
+        readJsonRows<CompilerCandidate>(
+          database,
+          'SELECT data_json FROM compiler_candidates WHERE project_id = ? AND passage_id = ?',
+          projectId,
+          passage.id,
+        ).map(candidateFingerprint),
+      );
+      let created = 0;
+      const insert = database.prepare(
+        `INSERT INTO compiler_candidates(
+          id, project_id, passage_id, review_status, data_json, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      );
+      for (const draft of drafts) {
+        const candidate = createCandidate(projectId, passage, draft);
+        const fingerprint = candidateFingerprint(candidate);
+        if (existing.has(fingerprint)) continue;
+        existing.add(fingerprint);
+        insert.run(
+          candidate.id,
+          projectId,
+          passage.id,
+          candidate.reviewStatus,
+          json(candidate),
+          candidate.createdAt,
+          candidate.createdAt,
+        );
+        created += 1;
+      }
+      return this.updateCheckpoint(current, {
+        lastPassageId: passage.id,
+        processedPassages: current.processedPassages + 1,
+        candidateCount: current.candidateCount + created,
+      });
+    });
+  }
+
+  private countPassages(projectId: string): number {
+    const row = this.databases
+      .get(projectId)
+      .prepare(
+        `SELECT COUNT(*) AS count FROM passages p JOIN documents d ON d.id = p.document_id
+         WHERE p.project_id = ? AND d.status IN ('ready', 'needs_review')`,
+      )
+      .get(projectId) as { count: number };
+    return Number(row.count);
+  }
+
+  private readPassageBatch(projectId: string, afterId: string | null): Passage[] {
     const rows = this.databases
       .get(projectId)
       .prepare(
         `SELECT p.id, p.project_id, p.document_id, p.ordinal, p.text, p.hierarchy_json, p.anchor_json
          FROM passages p JOIN documents d ON d.id = p.document_id
          WHERE p.project_id = ? AND d.status IN ('ready', 'needs_review')
-         ORDER BY p.document_id, p.ordinal`,
+           AND (? IS NULL OR p.id > ?)
+         ORDER BY p.id LIMIT ?`,
       )
-      .all(projectId) as unknown as PassageRow[];
+      .all(projectId, afterId, afterId, COMPILER_PASSAGE_BATCH_SIZE) as unknown as PassageRow[];
     return rows.map((row) => ({
       id: row.id,
       projectId: row.project_id,
@@ -511,10 +691,14 @@ export class CompilerService {
       id: randomUUID(),
       projectId: candidate.projectId,
       name: `${candidate.modality}: ${candidate.action}`.slice(0, 500),
+      modality: candidate.modality,
       action: candidate.action,
       object: candidate.object,
       trigger: candidate.trigger,
       deadline: candidate.deadline,
+      frequency: candidate.frequency,
+      threshold: candidate.threshold,
+      sector: candidate.sector,
       exception: candidate.exception,
       sanctionOrConsequence: candidate.sanctionOrConsequence,
       sourceCandidateId: candidate.id,
@@ -754,6 +938,14 @@ function draftFingerprint(
 
 function candidateFingerprint(candidate: CompilerCandidate): string {
   return `${candidate.passageId}|${draftFingerprint(candidate)}`;
+}
+
+function promptExcerpt(text: string, maxTokens = 3_000): string {
+  const tokenLikeSegments = text.match(/\S+\s*/gu) ?? [];
+  if (tokenLikeSegments.length <= maxTokens) return text;
+  const headCount = Math.floor(maxTokens * 0.76);
+  const tailCount = maxTokens - headCount;
+  return `${tokenLikeSegments.slice(0, headCount).join('')}\n\n[... bagian tengah passage dipotong untuk batas konteks model ...]\n\n${tokenLikeSegments.slice(-tailCount).join('')}`;
 }
 
 function cleanActor(value: string): string {

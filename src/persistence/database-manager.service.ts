@@ -12,6 +12,8 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3
 export class DatabaseManagerService implements OnModuleDestroy {
   private readonly connections = new Map<string, DatabaseSync>();
   private readonly projectsRoot: string;
+  private readonly resourceLocations: DatabaseSync;
+  private resourceLocationsClosed = false;
 
   constructor(
     private readonly config: RuntimeConfigService,
@@ -25,6 +27,23 @@ export class DatabaseManagerService implements OnModuleDestroy {
     }
     this.projectsRoot = join(this.config.dataDirectory, 'projects');
     mkdirSync(this.projectsRoot, { recursive: true });
+    this.resourceLocations = new DatabaseSync(
+      join(this.config.dataDirectory, 'resource-locations.sqlite'),
+      { open: true, readOnly: false, enableForeignKeyConstraints: true },
+    );
+    this.resourceLocations.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = FULL;
+      CREATE TABLE IF NOT EXISTS resource_locations (
+        resource_type TEXT NOT NULL CHECK(resource_type IN ('scenarios', 'simulation_batches', 'jobs')),
+        resource_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY(resource_type, resource_id)
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS idx_resource_locations_project
+        ON resource_locations(project_id, resource_type);
+    `);
   }
 
   createProjectDatabase(projectId: string): DatabaseSync {
@@ -77,10 +96,30 @@ export class DatabaseManagerService implements OnModuleDestroy {
   }
 
   locateProjectContaining(table: 'scenarios' | 'simulation_batches' | 'jobs', id: string): string {
+    const cached = this.resourceLocations
+      .prepare(
+        'SELECT project_id FROM resource_locations WHERE resource_type = ? AND resource_id = ?',
+      )
+      .get(table, id) as { project_id: string } | undefined;
+    if (cached) {
+      try {
+        const database = this.get(cached.project_id);
+        const found = database.prepare(`SELECT id FROM ${table} WHERE id = ?`).get(id);
+        if (found) return cached.project_id;
+      } catch (error) {
+        if (!(error instanceof NotFoundException)) throw error;
+      }
+      this.resourceLocations
+        .prepare('DELETE FROM resource_locations WHERE resource_type = ? AND resource_id = ?')
+        .run(table, id);
+    }
+    // Compatibility recovery for projects created before the resource registry.
+    // A found legacy row is immediately cached, so ordinary API reads never scan all projects.
     for (const projectId of this.listProjectIds()) {
       const database = this.get(projectId);
       const found = database.prepare(`SELECT id FROM ${table} WHERE id = ?`).get(id);
       if (found) {
+        this.registerResource(table, id, projectId);
         return projectId;
       }
     }
@@ -88,6 +127,23 @@ export class DatabaseManagerService implements OnModuleDestroy {
       code: 'RESOURCE_NOT_FOUND',
       message: 'Resource tidak ditemukan pada project lokal.',
     });
+  }
+
+  registerResource(
+    table: 'scenarios' | 'simulation_batches' | 'jobs',
+    resourceId: string,
+    projectId: string,
+  ): void {
+    this.assertProjectId(projectId);
+    this.resourceLocations
+      .prepare(
+        `INSERT INTO resource_locations(resource_type, resource_id, project_id, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(resource_type, resource_id) DO UPDATE SET
+           project_id = excluded.project_id,
+           updated_at = excluded.updated_at`,
+      )
+      .run(table, resourceId, projectId, new Date().toISOString());
   }
 
   close(projectId: string): void {
@@ -101,6 +157,9 @@ export class DatabaseManagerService implements OnModuleDestroy {
   deleteProjectDirectory(projectId: string): void {
     this.assertProjectId(projectId);
     this.close(projectId);
+    this.resourceLocations
+      .prepare('DELETE FROM resource_locations WHERE project_id = ?')
+      .run(projectId);
     const directory = this.projectDirectory(projectId);
     this.assertWithinProjectsRoot(directory);
     if (existsSync(directory)) {
@@ -139,6 +198,10 @@ export class DatabaseManagerService implements OnModuleDestroy {
       database.close();
     }
     this.connections.clear();
+    if (!this.resourceLocationsClosed) {
+      this.resourceLocations.close();
+      this.resourceLocationsClosed = true;
+    }
   }
 
   private openAndMigrate(projectId: string, isNew: boolean): DatabaseSync {

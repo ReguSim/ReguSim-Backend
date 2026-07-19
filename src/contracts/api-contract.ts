@@ -20,6 +20,10 @@ import type {
   Stakeholder,
   StakeholderObligation,
   SimulationSourceComposition,
+  RegulatoryImpactClassification,
+  RegulatoryImpactMap,
+  StakeholderStanceReason,
+  QuickSimulationPreparation,
 } from '../domain/model';
 import type { RetrievalQueryInput } from '../retrieval/retrieval-query';
 import type { EmbeddingIndexResponse, HybridRetrievalResponse } from '../retrieval/retrieval.types';
@@ -104,7 +108,13 @@ export interface WorkspaceResponse {
 }
 
 export type JobType =
-  'document_import' | 'compiler' | 'simulation' | 'report' | 'backup' | 'diagnostics';
+  | 'document_import'
+  | 'compiler'
+  | 'embedding_index'
+  | 'simulation'
+  | 'report'
+  | 'backup'
+  | 'diagnostics';
 export type JobStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
 
 export interface JobResponse {
@@ -170,6 +180,8 @@ export interface ScenarioValidationResponse {
   evidenceSnapshotVersion: string | null;
 }
 
+export type QuickSimulationPreparationResponse = QuickSimulationPreparation;
+
 export interface SimulationBatchResponse {
   id: string;
   projectId: string;
@@ -217,10 +229,19 @@ export interface SimulationStakeholderReactionResponse {
   stakeholderId: string;
   stakeholderName: string;
   stance: 'supportive' | 'neutral' | 'concerned' | 'resistant';
+  ruleClassification: RegulatoryImpactClassification;
+  stanceProbabilities: {
+    supportive: number;
+    neutral: number;
+    concerned: number;
+    resistant: number;
+  };
+  conflictCandidateIds: string[];
   modeledRisk: number;
   modeledReadiness: number;
   confidence: number;
   influence: number | null;
+  reasoningFactors: StakeholderStanceReason[];
   reasoning: string[];
   likelyActions: string[];
   concerns: string[];
@@ -282,6 +303,7 @@ export interface SimulationResultsResponse extends SimulationBatchResponse {
     sensitivity: SensitivityAnalysis;
   };
   reactions: SimulationStakeholderReactionResponse[];
+  impactMap: RegulatoryImpactMap;
   timeline: SimulationTimelineEntryResponse[];
   traces: {
     availableRunCount: number;
@@ -370,6 +392,12 @@ export interface StructuredReportResponse {
     };
   };
   reactions: SimulationStakeholderReactionResponse[];
+  /** Added for human-readable RIA rendering; absent on reports persisted before this projection. */
+  obligationImpacts?: SimulationAssignmentResultResponse[];
+  /** Rule-pair candidates are candidates for review, never legal conflict conclusions. */
+  coordinationCandidates?: RegulatoryImpactMap['conflictCandidates'];
+  /** Deterministic scenario timeline used by the simulation batch. */
+  timeline?: SimulationTimelineEntryResponse[];
   assumptions: SimulationAssumptionResponse[];
   manifest: SimulationManifestResponse;
   limitations: string[];

@@ -104,6 +104,21 @@ describe('PersistentVectorIndexService', () => {
     expect(service.stats(namespace, manifest)).toMatchObject({ vectorCount: 15, status: 'dirty' });
   });
 
+  it('offers the same durable rebuild contract through the background-worker API', async () => {
+    const { service } = fixture();
+    const namespace = projectVectorNamespace('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+    service.upsert(namespace, manifest, records());
+
+    const rebuilt = await service.rebuildInWorker(namespace, manifest);
+
+    expect(rebuilt).toMatchObject({
+      vectorCount: 16,
+      clusterCount: 4,
+      generation: 1,
+      status: 'ready',
+    });
+  });
+
   it('isolates project and immutable context-pack namespaces', () => {
     const { service } = fixture();
     const project = projectVectorNamespace('44444444-4444-4444-8444-444444444444');

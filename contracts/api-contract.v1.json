@@ -128,6 +128,12 @@
     },
     {
       "method": "POST",
+      "path": "/projects/:projectId/retrieval/jobs",
+      "auth": true,
+      "response": "JobResponse"
+    },
+    {
+      "method": "POST",
       "path": "/projects/:projectId/retrieval/search",
       "auth": true,
       "request": "RetrievalSearchRequest",
@@ -150,6 +156,21 @@
       "path": "/projects/:projectId/evidence-snapshots",
       "auth": true,
       "response": "EvidenceSnapshotResponse"
+    },
+    {
+      "method": "POST",
+      "path": "/projects/:projectId/quick-simulation/prepare",
+      "auth": true,
+      "request": "QuickSimulationOptions",
+      "response": "QuickSimulationPreparationResponse"
+    },
+    {
+      "method": "POST",
+      "path": "/projects/:projectId/quick-simulation/run",
+      "auth": true,
+      "idempotencyHeader": "idempotency-key",
+      "request": "QuickSimulationRunRequest",
+      "response": "SimulationBatchResponse"
     },
     {
       "method": "POST",
@@ -341,10 +362,12 @@
     "Each project pins an immutable baseline context-pack version and snapshot hash when it is created or first migrated.",
     "Role-aware context documents only enter the composed graph through approved change sets; focus regulations only enter through approved policy deltas.",
     "Simulation manifests pin baseline, approved overlays, approved policy delta, source selection, graph snapshot hash, model settings, and seed.",
+    "Simulation results expose an evidence-backed impactMap: deterministic rule candidates are computed before rule-adjusted Monte Carlo stance probabilities and are never labeled as official stakeholder responses.",
     "Baseline evidence is available before project upload; the bundled starter is labeled template-only and is not a validated national regulatory corpus.",
     "Normal semantic retrieval uses persistent Float32 ANN indexes and does not scan legacy JSON embeddings.",
     "Absent full traces may be regenerated only after snapshot and manifest hash verification succeeds.",
     "Simulation never mutates a frozen scenario or evidence snapshot.",
+    "Quick Simulation prepares a bounded, evidence-backed scope and freezes evidence plus scenario snapshots before a run starts; unverified or ambiguous candidates remain out of that automatic scope.",
     "LLM output never changes computed state or aggregate results.",
     "Backup, export, and diagnostics use different response types.",
     "Diagnostic bundles exclude raw document and chat content unless explicit consent is true."

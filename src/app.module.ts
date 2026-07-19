@@ -16,6 +16,7 @@ import { OperationsModule } from './operations/operations.module';
 import { RetrievalModule } from './retrieval/retrieval.module';
 import { ReportingModule } from './reporting/reporting.module';
 import { GraphModule } from './graph/graph.module';
+import { QuickSimulationModule } from './quick-simulation/quick-simulation.module';
 
 @Module({
   imports: [
@@ -28,6 +29,7 @@ import { GraphModule } from './graph/graph.module';
     RetrievalModule,
     CompilerModule,
     GraphModule,
+    QuickSimulationModule,
     StakeholdersModule,
     ScenariosModule,
     SimulationsModule,

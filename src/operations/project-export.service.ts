@@ -11,13 +11,13 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { isAbsolute, relative, resolve } from 'node:path';
-import PDFDocument from 'pdfkit';
 import type { ExportArtifactResponse } from '../contracts/api-contract';
 import { AuditService } from '../persistence/audit.service';
 import { DatabaseManagerService } from '../persistence/database-manager.service';
 import { json, readJsonRow, transaction } from '../persistence/json-store';
 import { ProjectsService } from '../projects/projects.service';
 import { ReportsService } from '../reporting/reports.service';
+import { renderRiaPdf } from './ria-pdf-renderer';
 
 export interface DownloadedArtifact {
   artifact: ExportArtifactResponse;
@@ -39,9 +39,13 @@ export class ProjectExportService {
     formats: Array<'markdown' | 'pdf'>,
   ): Promise<ExportArtifactResponse[]> {
     this.projects.get(projectId);
-    const report =
-      this.reports.latestForBatch(projectId, simulationBatchId) ??
-      (await this.reports.create(simulationBatchId, `export-report:${simulationBatchId}`));
+    const latestReport = this.reports.latestForBatch(projectId, simulationBatchId);
+    const report = latestReport && hasCurrentRiaProjection(latestReport)
+      ? latestReport
+      : await this.reports.create(
+          simulationBatchId,
+          `export-report:structured-ria-v2:${simulationBatchId}`,
+        );
     if (report.structured.projectId !== projectId) {
       throw new NotFoundException({
         code: 'SIMULATION_NOT_FOUND',
@@ -61,7 +65,7 @@ export class ProjectExportService {
         const content =
           format === 'markdown'
             ? Buffer.from(report.markdown, 'utf8')
-            : await renderPdf(report.markdown, report.structured.title);
+            : await renderRiaPdf(report);
         validateExportBytes(format, content);
         writeFileSync(path, content, { flag: 'wx', mode: 0o600 });
         createdPaths.push(path);
@@ -72,8 +76,7 @@ export class ProjectExportService {
           reportId: report.id,
           kind: format,
           filename,
-          contentType:
-            format === 'markdown' ? 'text/markdown; charset=utf-8' : 'application/pdf',
+          contentType: format === 'markdown' ? 'text/markdown; charset=utf-8' : 'application/pdf',
           downloadPath: `/projects/${projectId}/artifacts/${id}/download`,
           sha256: createHash('sha256').update(content).digest('hex'),
           sizeBytes: content.length,
@@ -144,53 +147,24 @@ export class ProjectExportService {
   }
 }
 
-async function renderPdf(markdown: string, title: string): Promise<Buffer> {
-  return new Promise<Buffer>((resolvePromise, reject) => {
-    const document = new PDFDocument({
-      size: 'A4',
-      margins: { top: 54, right: 54, bottom: 54, left: 54 },
-      info: { Title: title, Author: 'ReguSim NewGen', Subject: 'Draft RIA' },
-      compress: true,
-    });
-    const chunks: Buffer[] = [];
-    document.on('data', (chunk: Buffer) => chunks.push(chunk));
-    document.on('error', reject);
-    document.on('end', () => resolvePromise(Buffer.concat(chunks)));
-    let inCode = false;
-    for (const rawLine of markdown.split(/\r?\n/)) {
-      const line = rawLine.replaceAll(/[`*_]/g, '');
-      if (rawLine.startsWith('```')) {
-        inCode = !inCode;
-        continue;
-      }
-      if (line.startsWith('# ')) {
-        document.moveDown(0.5).font('Helvetica-Bold').fontSize(18).text(line.slice(2));
-      } else if (line.startsWith('## ')) {
-        document.moveDown(0.6).font('Helvetica-Bold').fontSize(14).text(line.slice(3));
-      } else if (line.startsWith('### ')) {
-        document.moveDown(0.4).font('Helvetica-Bold').fontSize(12).text(line.slice(4));
-      } else if (line.startsWith('- ')) {
-        document.font('Helvetica').fontSize(9.5).text(`- ${line.slice(2)}`, { indent: 12 });
-      } else if (line.trim() === '') {
-        document.moveDown(0.35);
-      } else {
-        document
-          .font(inCode ? 'Courier' : 'Helvetica')
-          .fontSize(inCode ? 7.5 : 9.5)
-          .text(line, { lineGap: 2 });
-      }
-    }
-    document.end();
-  });
-}
-
 function validateExportBytes(format: 'markdown' | 'pdf', content: Buffer): void {
   if (content.length === 0) throw new Error('Artifact export kosong.');
   if (format === 'pdf') {
-    if (!content.subarray(0, 5).equals(Buffer.from('%PDF-')) || !content.includes(Buffer.from('%%EOF'))) {
+    if (
+      !content.subarray(0, 5).equals(Buffer.from('%PDF-')) ||
+      !content.includes(Buffer.from('%%EOF'))
+    ) {
       throw new Error('Renderer tidak menghasilkan bytes PDF yang valid.');
     }
   }
+}
+
+function hasCurrentRiaProjection(report: ReturnType<ReportsService['latestForBatch']>): boolean {
+  if (!report) return false;
+  return Array.isArray(report.structured.obligationImpacts)
+    && Array.isArray(report.structured.coordinationCandidates)
+    && Array.isArray(report.structured.timeline)
+    && report.structured.reactions.every(({ reasoningFactors }) => Array.isArray(reasoningFactors));
 }
 
 function hashFile(path: string): string {

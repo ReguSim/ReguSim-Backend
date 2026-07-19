@@ -53,10 +53,7 @@ describe('ProjectExportService', () => {
     const batch = fixture.simulations.start(scenarioId, { runCount: 2, seed: 810 });
     await fixture.simulations.waitForIdle(batch.id);
 
-    const first = await exportsService.export(fixture.ids.projectId, batch.id, [
-      'markdown',
-      'pdf',
-    ]);
+    const first = await exportsService.export(fixture.ids.projectId, batch.id, ['markdown', 'pdf']);
     expect(first).toHaveLength(2);
     expect(new Set(first.map((artifact) => artifact.filename)).size).toBe(2);
 
@@ -72,6 +69,12 @@ describe('ProjectExportService', () => {
     expect(pdf.content.subarray(0, 5).toString('ascii')).toBe('%PDF-');
     expect(pdf.content.includes(Buffer.from('%%EOF'))).toBe(true);
     expect(checksum(pdf.content)).toBe(pdf.artifact.sha256);
+    const pdfText = await extractPdfText(pdf.content);
+    expect(pdfText).toContain('Analisis Dampak Regulasi (RIA)');
+    expect(pdfText).toContain('Apa yang perlu ditinjau lebih dahulu?');
+    expect(pdfText).toContain('Mengapa setiap entitas mendukung atau keberatan?');
+    expect(pdfText).toContain('Evidence Register');
+    expect(pdfText).toContain('Batas interpretasi dan reproduksibilitas');
 
     fixture.databases.close(fixture.ids.projectId);
     expect(
@@ -85,6 +88,18 @@ describe('ProjectExportService', () => {
 
 function checksum(content: Buffer): string {
   return createHash('sha256').update(content).digest('hex');
+}
+
+async function extractPdfText(content: Buffer): Promise<string> {
+  const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const pdf = await getDocument({ data: new Uint8Array(content) }).promise;
+  const pages: string[] = [];
+  for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
+    const page = await pdf.getPage(pageNumber);
+    const text = await page.getTextContent();
+    pages.push(text.items.flatMap((item) => ('str' in item ? [item.str] : [])).join(' '));
+  }
+  return pages.join('\n');
 }
 
 class DisabledEmbeddingProvider implements EmbeddingProvider {

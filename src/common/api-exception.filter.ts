@@ -14,7 +14,8 @@ export class ApiExceptionFilter implements ExceptionFilter {
     const context = host.switchToHttp();
     const reply = context.getResponse<FastifyReply>();
     const request = context.getRequest<FastifyRequest>();
-    const status = exception instanceof HttpException ? exception.getStatus() : HttpStatus.INTERNAL_SERVER_ERROR;
+    const status =
+      exception instanceof HttpException ? exception.getStatus() : HttpStatus.INTERNAL_SERVER_ERROR;
     const response = exception instanceof HttpException ? exception.getResponse() : null;
     const normalized = normalizeException(response, status);
     const body: ApiErrorEnvelope = {

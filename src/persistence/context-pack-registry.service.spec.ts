@@ -6,7 +6,10 @@ import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { RuntimeConfigService } from '../config/runtime-config.service';
-import { ContextPackRegistryService } from './context-pack-registry.service';
+import {
+  ContextPackRegistryService,
+  type ContextPackPublicationInput,
+} from './context-pack-registry.service';
 
 describe('published context-pack integrity', () => {
   let dataDirectory: string;
@@ -204,7 +207,183 @@ describe('published context-pack integrity', () => {
       .run('tampered index text', evidence.id);
     expectIntegrityFailure(() => contextPacks.searchEvidence(ftsBinding, 'tampered', 10));
   });
+
+  it('publishes a new immutable baseline and promotes only future default bindings', () => {
+    const priorDefault = contextPacks.defaultBinding();
+    const publication = curatedPublication();
+
+    const published = contextPacks.publish(publication);
+    const defaultBinding = contextPacks.defaultBinding();
+
+    expect(published).toMatchObject({
+      packId: publication.packId,
+      version: publication.version,
+      nodeCount: 2,
+      edgeCount: 1,
+    });
+    expect(defaultBinding).toMatchObject({
+      packId: publication.packId,
+      version: publication.version,
+      snapshotHash: published.snapshotHash,
+    });
+    expect(contextPacks.getGraph(priorDefault).nodes).not.toHaveLength(0);
+    expect(contextPacks.getGraph(defaultBinding).nodes.map((node) => node.id)).toEqual([
+      'entity:regulator',
+      'entity:operator',
+    ]);
+    expect(contextPacks.searchEvidence(defaultBinding, 'melaporkan insiden', 5)).toHaveLength(1);
+    expect(contextPacks.getRegulatoryAnalysis(defaultBinding)).toMatchObject({
+      normativeAtoms: [{ id: 'atom:incident-reporting' }],
+      stakeholderProfiles: [{ id: 'profile:operator' }],
+    });
+    expect(() =>
+      database
+        .prepare('DELETE FROM graph_nodes WHERE pack_id = ? AND pack_version = ?')
+        .run(publication.packId, publication.version),
+    ).toThrow(/immutable/iu);
+    expect(() =>
+      database
+        .prepare(
+          'UPDATE regulatory_analysis SET data_json = ? WHERE pack_id = ? AND pack_version = ?',
+        )
+        .run('{}', publication.packId, publication.version),
+    ).toThrow(/immutable/iu);
+  });
 });
+
+function curatedPublication(): ContextPackPublicationInput {
+  const packId = 'regusim-id-finance-corpus';
+  const version = '2026.07.17.1';
+  const sourceAnchor = {
+    documentId: 'pojk-example-2026',
+    page: null,
+    section: 'Pasal 7',
+    paragraph: 12,
+    startOffset: 0,
+    endOffset: 58,
+    excerpt: 'Penyelenggara wajib melaporkan insiden kepada regulator.',
+  };
+  const evidence = {
+    id: `${packId}@${version}:evidence:pojk-example-2026:0`,
+    packId,
+    version,
+    title: 'POJK Contoh 2026',
+    text: 'Penyelenggara wajib melaporkan insiden kepada regulator.',
+    sourceAnchor,
+    issuer: 'OJK',
+    jurisdiction: 'Indonesia',
+    effectiveDate: '2026-01-01',
+    confidence: 0.95,
+    templateOnly: false,
+  };
+  const provenance = {
+    sourceType: 'context_pack' as const,
+    sourceId: `${packId}@${version}`,
+    documentId: sourceAnchor.documentId,
+    passageId: evidence.id,
+    sourceLocator: sourceAnchor,
+    confidence: 0.95,
+    issuer: 'OJK',
+    jurisdiction: 'Indonesia',
+    effectiveDate: '2026-01-01',
+    validFrom: '2026-01-01',
+    validTo: null,
+    version: '7/2026',
+    reviewStatus: 'approved' as const,
+  };
+  return {
+    packId,
+    name: 'ReguSim Indonesia Finance Corpus',
+    description: 'Curated official Indonesian financial-regulation baseline.',
+    version,
+    createdAt: '2026-07-17T00:00:00.000Z',
+    promoteAsDefault: true,
+    evidence: [evidence],
+    nodes: [
+      {
+        id: 'entity:regulator',
+        kind: 'entity',
+        label: 'Regulator',
+        data: {},
+        origin: 'baseline',
+        changeStatus: null,
+        provenance: [provenance],
+      },
+      {
+        id: 'entity:operator',
+        kind: 'entity',
+        label: 'Penyelenggara',
+        data: {},
+        origin: 'baseline',
+        changeStatus: null,
+        provenance: [provenance],
+      },
+    ],
+    edges: [
+      {
+        id: 'relation:reports-to',
+        sourceNodeId: 'entity:operator',
+        targetNodeId: 'entity:regulator',
+        type: 'must_report_to',
+        data: {},
+        origin: 'baseline',
+        changeStatus: null,
+        provenance: [provenance],
+      },
+    ],
+    analysis: {
+      schemaVersion: 'regusim-regulatory-analysis/1.0',
+      normativeAtoms: [
+        {
+          id: 'atom:incident-reporting',
+          documentId: sourceAnchor.documentId,
+          issuer: 'OJK',
+          modality: 'obligation',
+          subject: {
+            type: 'regulated_entity',
+            label: 'Penyelenggara',
+            resolutionStatus: 'resolved',
+          },
+          action: 'melaporkan insiden',
+          object: 'laporan insiden',
+          trigger: null,
+          deadline: null,
+          frequency: null,
+          threshold: null,
+          exception: null,
+          sanctionOrConsequence: null,
+          sectors: ['jasa keuangan'],
+          applicabilityConditions: [],
+          implementationDependencies: [],
+          effectiveAt: '2026-01-01',
+          evidenceIds: [evidence.id],
+          sourceAnchors: [sourceAnchor],
+          confidence: 0.95,
+          reviewStatus: 'approved',
+          source: 'baseline',
+        },
+      ],
+      stakeholderProfiles: [
+        {
+          id: 'profile:operator',
+          label: 'Penyelenggara',
+          stakeholderType: 'regulated_entity',
+          applicabilityCriteria: ['Penyelenggara jasa keuangan.'],
+          sectors: ['jasa keuangan'],
+          governingAuthorities: ['entity:regulator'],
+          applicableAtomIds: ['atom:incident-reporting'],
+          sourceDocumentIds: [sourceAnchor.documentId],
+          coverageStatus: 'covered',
+          confidence: 0.9,
+          reviewStatus: 'approved',
+        },
+      ],
+      conflictPatterns: [],
+      simulationParameters: [],
+      limitations: [],
+    },
+  };
+}
 
 function expectIntegrityFailure(operation: () => unknown): void {
   try {

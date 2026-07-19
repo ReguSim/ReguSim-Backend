@@ -4,30 +4,30 @@ This record covers the backend functional baseline through `92cac0d` and the fro
 
 ## Backend
 
-| Gate | Result |
-| --- | --- |
-| ESLint | Passed, zero warnings/errors |
-| TypeScript | `tsc --noEmit` passed |
-| Vitest | 32 files, 140 tests passed |
-| API E2E | Intake → review → model edit → snapshot → simulation → RIA/chat/export → backup/delete/import/reopen passed |
-| Nest production build | Passed |
-| Production startup | Passed on an ephemeral `127.0.0.1` port |
-| Generated source maps | 0 files and 0 `sourceMappingURL` references |
+| Gate                  | Result                                                                                                      |
+| --------------------- | ----------------------------------------------------------------------------------------------------------- |
+| ESLint                | Passed, zero warnings/errors                                                                                |
+| TypeScript            | `tsc --noEmit` passed                                                                                       |
+| Vitest                | 32 files, 140 tests passed                                                                                  |
+| API E2E               | Intake → review → model edit → snapshot → simulation → RIA/chat/export → backup/delete/import/reopen passed |
+| Nest production build | Passed                                                                                                      |
+| Production startup    | Passed on an ephemeral `127.0.0.1` port                                                                     |
+| Generated source maps | 0 files and 0 `sourceMappingURL` references                                                                 |
 
 The parser suite includes synthetic text-layer PDF, scan-like PDF warning, malformed PDF, page limit, UTF-8/UTF-16 TXT, invalid text warning, and MD hierarchy/anchor behavior. Model registry tests verify exact `/api/tags` digest use, fail-closed digest mismatch, generation/embedding readiness, candidate/evidence/simulation manifest persistence, and embedding passage coverage.
 
 ## Frontend and cross-repository integration
 
-| Gate | Result |
-| --- | --- |
-| Frontend unit tests | 5 files, 24 tests passed |
-| TypeScript project build | Passed |
-| ESLint | Passed, zero warnings/errors |
-| Vite production build | Passed; 1,649 modules; main JS 386.41 kB / 115.85 kB gzip; CSS 72.20 kB / 11.50 kB gzip |
-| Sidecar staging tests | 3 of 3 passed using temporary executable fixtures |
+| Gate                              | Result                                                                                     |
+| --------------------------------- | ------------------------------------------------------------------------------------------ |
+| Frontend unit tests               | 5 files, 24 tests passed                                                                   |
+| TypeScript project build          | Passed                                                                                     |
+| ESLint                            | Passed, zero warnings/errors                                                               |
+| Vite production build             | Passed; 1,649 modules; main JS 386.41 kB / 115.85 kB gzip; CSS 72.20 kB / 11.50 kB gzip    |
+| Sidecar staging tests             | 3 of 3 passed using temporary executable fixtures                                          |
 | Real HTTP persistence integration | 1 of 1 passed: `HttpReguSimApi → Nest/Fastify → SQLite → backend restart → project reopen` |
-| Playwright inventory | Demo spec: 1 test; real local-stack spec: 1 test |
-| Generated source maps | 0 files and 0 `sourceMappingURL` references |
+| Playwright inventory              | Demo spec: 1 test; real local-stack spec: 1 test                                           |
+| Generated source maps             | 0 files and 0 `sourceMappingURL` references                                                |
 
 The Playwright specs were discovered but not executed in this final run because browser process launch was not available under the managed environment. The real HTTP integration is not a substitute for executed browser or packaged desktop E2E.
 

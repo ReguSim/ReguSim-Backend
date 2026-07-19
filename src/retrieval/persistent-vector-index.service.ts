@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { Worker } from 'node:worker_threads';
 import { RuntimeConfigService } from '../config/runtime-config.service';
 import type { EmbeddingManifest } from './embedding-provider';
 
@@ -53,6 +54,11 @@ export interface PersistentVectorIndexStats {
   generation: number;
   status: 'ready' | 'dirty';
   path: string;
+}
+
+interface RebuildWorkerMessage {
+  type: 'completed' | 'error';
+  message?: string;
 }
 
 interface VectorRow {
@@ -225,6 +231,26 @@ export class PersistentVectorIndexService implements OnModuleDestroy {
       opened.database.exec('ROLLBACK');
       throw error;
     }
+    return this.statsFor(opened);
+  }
+
+  /**
+   * Rebuild an IVF-flat index outside the API process. The worker owns the
+   * memory-heavy vector scan and deterministic k-means pass, while SQLite WAL
+   * keeps reads and the completed write transaction safe for the main process.
+   */
+  async rebuildInWorker(
+    namespace: VectorIndexNamespace,
+    manifest: EmbeddingManifest,
+    dimension?: number,
+  ): Promise<PersistentVectorIndexStats | null> {
+    const opened = this.findOrOpen(namespace, manifest, dimension);
+    if (!opened) return null;
+    const workerPath = join(__dirname, 'persistent-vector-index.worker.js');
+    if (process.env.NODE_ENV === 'test' || !existsSync(workerPath)) {
+      return this.rebuild(namespace, manifest, opened.dimension);
+    }
+    await runRebuildWorker(workerPath, opened.path, opened.dimension);
     return this.statsFor(opened);
   }
 
@@ -666,6 +692,69 @@ export function projectVectorNamespace(projectId: string): VectorIndexNamespace 
   return `project:${projectId}`;
 }
 
+/** Runs in a worker thread; it deliberately opens its own SQLite connection. */
+export function rebuildPersistentIndexFile(path: string, dimension: number): void {
+  const database = new DatabaseSync(path, {
+    open: true,
+    readOnly: false,
+    enableForeignKeyConstraints: true,
+  });
+  database.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;');
+  try {
+    const rows = database
+      .prepare(
+        `SELECT passage_id, document_id, text_sha256, vector, vector_norm, centroid_id
+         FROM vectors ORDER BY passage_id`,
+      )
+      .all() as unknown as VectorRow[];
+    const now = new Date().toISOString();
+    database.exec('BEGIN IMMEDIATE');
+    try {
+      if (rows.length === 0) {
+        const generation = Number(getMetadata(database, 'generation') ?? '0') + 1;
+        setMetadata(database, 'generation', String(generation));
+      } else {
+        const vectorRows = rows.map((row) => ({
+          id: row.passage_id,
+          vector: blobToVector(row.vector, dimension),
+          norm: Number(row.vector_norm),
+        }));
+        const clusters = deterministicKMeans(vectorRows, targetClusterCount(vectorRows.length));
+        database.exec('DELETE FROM centroids');
+        const insertCentroid = database.prepare(
+          `INSERT INTO centroids(
+             centroid_id, vector, vector_norm, member_count
+           ) VALUES (?, ?, ?, ?)`,
+        );
+        const updateVector = database.prepare(
+          'UPDATE vectors SET centroid_id = ? WHERE passage_id = ?',
+        );
+        clusters.centroids.forEach((centroid, index) => {
+          insertCentroid.run(
+            index,
+            vectorToBlob(centroid.vector),
+            centroid.norm,
+            clusters.memberCounts[index] ?? 0,
+          );
+        });
+        for (const [passageId, centroidId] of clusters.assignments) {
+          updateVector.run(centroidId, passageId);
+        }
+        const generation = Number(getMetadata(database, 'generation') ?? '0') + 1;
+        setMetadata(database, 'generation', String(generation));
+      }
+      setMetadata(database, 'status', 'ready');
+      setMetadata(database, 'updated_at', now);
+      database.exec('COMMIT');
+    } catch (error) {
+      database.exec('ROLLBACK');
+      throw error;
+    }
+  } finally {
+    database.close();
+  }
+}
+
 export function contextPackVectorNamespace(
   packId: string,
   version: string,
@@ -836,4 +925,42 @@ function cosineSimilarity(
 
 function sha256(value: string): string {
   return createHash('sha256').update(value).digest('hex');
+}
+
+function runRebuildWorker(workerPath: string, path: string, dimension: number): Promise<void> {
+  const worker = new Worker(workerPath, { workerData: { path, dimension } });
+  return new Promise((resolvePromise, reject) => {
+    let settled = false;
+    const fail = (error: Error): void => {
+      if (settled) return;
+      settled = true;
+      void worker.terminate();
+      reject(error);
+    };
+    worker.on('message', (message: unknown) => {
+      if (!isRebuildWorkerMessage(message)) {
+        fail(new Error('Worker rebuild index mengirim respons tidak valid.'));
+        return;
+      }
+      if (message.type === 'error') {
+        fail(new Error(message.message ?? 'Worker rebuild index gagal.'));
+        return;
+      }
+      settled = true;
+      resolvePromise();
+    });
+    worker.on('error', fail);
+    worker.on('exit', (code) => {
+      if (!settled) fail(new Error(`Worker rebuild index berhenti (exit ${code}).`));
+    });
+  });
+}
+
+function isRebuildWorkerMessage(value: unknown): value is RebuildWorkerMessage {
+  if (!value || typeof value !== 'object') return false;
+  const message = value as { type?: unknown; message?: unknown };
+  return (
+    (message.type === 'completed' || message.type === 'error') &&
+    (message.message === undefined || typeof message.message === 'string')
+  );
 }

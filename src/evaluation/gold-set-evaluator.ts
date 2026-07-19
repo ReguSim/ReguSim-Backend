@@ -135,19 +135,23 @@ export function evaluateGoldSet(
 ): GoldSetEvaluationReport {
   const expected = expectedGoldSetSchema.parse(expectedInput);
   const observed = observedEvaluationSchema.parse(observedInput);
-  const clauseMatches = matchOneToOne(expected.requiredClauses, observed.clauses, clauseCoreMatches);
+  const clauseMatches = matchOneToOne(
+    expected.requiredClauses,
+    observed.clauses,
+    clauseCoreMatches,
+  );
   const expectedObligations = expected.requiredClauses.filter(
     (clause) => clause.modality === 'obligation',
   );
-  const observedObligations = observed.clauses.filter(
-    (clause) => clause.modality === 'obligation',
-  );
+  const observedObligations = observed.clauses.filter((clause) => clause.modality === 'obligation');
   const obligationMatches = matchOneToOne(
     expectedObligations,
     observedObligations,
     clauseCoreMatches,
   );
-  const actorMetrics = setMetrics(expected.requiredActors, observed.actors, (value) => normalize(value));
+  const actorMetrics = setMetrics(expected.requiredActors, observed.actors, (value) =>
+    normalize(value),
+  );
   const relationshipMatches = matchOneToOne(
     expected.requiredRelationships,
     observed.relationships,
@@ -266,10 +270,7 @@ function fieldAccuracy(
   return accuracy(correct, expectedWithField.length);
 }
 
-function sanctionAccuracy(
-  expectedClauses: ExpectedClause[],
-  pairs: ClauseMatch[],
-): AccuracyMetric {
+function sanctionAccuracy(expectedClauses: ExpectedClause[], pairs: ClauseMatch[]): AccuracyMetric {
   const expectedSanctions = expectedClauses.filter((clause) => clause.modality === 'sanction');
   const correct = pairs.filter((pair) => {
     if (pair.expected.modality !== 'sanction') return false;
@@ -300,7 +301,8 @@ function metrics(
 ): PrecisionRecallF1 {
   const falsePositive = Math.max(0, observedCount - truePositive);
   const falseNegative = Math.max(0, expectedCount - truePositive);
-  const precision = observedCount === 0 ? (expectedCount === 0 ? 1 : 0) : truePositive / observedCount;
+  const precision =
+    observedCount === 0 ? (expectedCount === 0 ? 1 : 0) : truePositive / observedCount;
   const recall = expectedCount === 0 ? 1 : truePositive / expectedCount;
   const f1 = precision + recall === 0 ? 0 : (2 * precision * recall) / (precision + recall);
   return { truePositive, falsePositive, falseNegative, precision, recall, f1 };

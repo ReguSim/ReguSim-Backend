@@ -62,6 +62,44 @@ describe('JobsService restart recovery', () => {
     }
     expect(jobs.get(completed.id)).toEqual(completed);
   });
+
+  it('recovers compiler and embedding index jobs when their durable checkpoint exists', () => {
+    const compiler = jobs.create(projectId, 'compiler');
+    const embedding = jobs.create(projectId, 'embedding_index');
+    const database = databases.get(projectId);
+    const now = new Date().toISOString();
+    database
+      .prepare(
+        `INSERT INTO compiler_job_checkpoints(
+          job_id, project_id, stage, data_json, created_at, updated_at
+        ) VALUES (?, ?, 'extracting', ?, ?, ?)`,
+      )
+      .run(
+        compiler.id,
+        projectId,
+        JSON.stringify({ jobId: compiler.id, projectId, stage: 'extracting' }),
+        now,
+        now,
+      );
+    database
+      .prepare(
+        `INSERT INTO embedding_index_checkpoints(
+          job_id, project_id, stage, data_json, created_at, updated_at
+        ) VALUES (?, ?, 'rebuilding', ?, ?, ?)`,
+      )
+      .run(
+        embedding.id,
+        projectId,
+        JSON.stringify({ jobId: embedding.id, projectId, stage: 'rebuilding' }),
+        now,
+        now,
+      );
+
+    expect(jobs.recoverCompilerJobs()).toEqual([{ jobId: compiler.id, projectId }]);
+    expect(jobs.recoverEmbeddingJobs()).toEqual([{ jobId: embedding.id, projectId }]);
+    expect(jobs.get(compiler.id)).toMatchObject({ status: 'queued', phase: 'resume_extracting' });
+    expect(jobs.get(embedding.id)).toMatchObject({ status: 'queued', phase: 'resume_rebuilding' });
+  });
 });
 
 function restoreEnvironment(name: string, value: string | undefined): void {

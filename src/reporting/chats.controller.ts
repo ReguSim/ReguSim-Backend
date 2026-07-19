@@ -9,10 +9,7 @@ export class ChatsController {
   constructor(private readonly chats: ChatsService) {}
 
   @Get()
-  get(
-    @Param('simulationId') simulationId: string,
-    @Param('stakeholderId') stakeholderId: string,
-  ) {
+  get(@Param('simulationId') simulationId: string, @Param('stakeholderId') stakeholderId: string) {
     return envelope(this.chats.get(simulationId, stakeholderId));
   }
 

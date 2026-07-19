@@ -10,9 +10,12 @@ import type {
   Distribution,
   ObligationState,
   Provenance,
+  RegulatoryImpactMap,
   SimulationSnapshot,
   Stakeholder,
 } from '../domain/model';
+import { isLikelyEntityActorLabel } from '../domain/entity-projection';
+import { buildRegulatoryImpactMap } from '../regulatory-impact/regulatory-impact';
 import {
   isCompactSimulationRun,
   runEventCount,
@@ -54,12 +57,8 @@ export function buildSimulationResults(
     ),
   );
   const outlierIndices = new Set(aggregate.outlierRunIndices);
-  const reactions = buildReactions(
-    snapshot,
-    obligations,
-    aggregate.runCount,
-    aggregate.bottlenecks,
-  );
+  const impactMap = buildRegulatoryImpactMap(snapshot, obligations, aggregate.runCount);
+  const reactions = buildReactions(snapshot, impactMap, aggregate.bottlenecks);
   return {
     ...structuredClone(batch),
     aggregate,
@@ -71,6 +70,7 @@ export function buildSimulationResults(
       sensitivity: structuredClone(aggregate.sensitivity),
     },
     reactions,
+    impactMap,
     timeline: snapshot.scenario.events
       .map((event) => ({
         eventId: event.id,
@@ -190,59 +190,59 @@ function quantileR7(sortedValues: number[], probability: number): number | null 
 
 function buildReactions(
   snapshot: SimulationSnapshot,
-  obligations: SimulationAssignmentResultResponse[],
-  runCount: number,
+  impactMap: RegulatoryImpactMap,
   bottlenecks: Array<{ key: string; frequency: number }>,
 ): SimulationStakeholderReactionResponse[] {
-  return snapshot.stakeholders.map((stakeholder) => {
-    const relevant = obligations.filter((result) => result.stakeholderId === stakeholder.id);
-    const modeledRisk = average(relevant.map((result) => result.delayedOrNonCompliantFrequency));
-    const modeledReadiness = average(
-      relevant.map(
-        (result) =>
-          result.stateFrequencies.compliant +
-          result.stateFrequencies.exempt +
-          result.stateFrequencies.partially_compliant * 0.5 +
-          result.stateFrequencies.preparing * 0.25,
-      ),
+  return snapshot.stakeholders
+    .filter(({ name }) => isLikelyEntityActorLabel(name))
+    .map((stakeholder) => {
+    const impact = impactMap.stakeholders.find(
+      (assessment) => assessment.stakeholderId === stakeholder.id,
     );
-    const stance = stanceFor(modeledRisk, modeledReadiness);
-    const dominance = average(relevant.map((result) => result.likelyStateFrequency));
-    const sampleFactor = 1 - Math.exp(-runCount / 30);
-    const confidence = clamp(0.2 + dominance * sampleFactor * 0.75);
+    const stanceProbabilities = impact?.stanceProbabilities ?? {
+      supportive: 0,
+      neutral: 1,
+      concerned: 0,
+      resistant: 0,
+    };
+    const stance = impact?.stance === 'not_modeled' || !impact ? 'neutral' : impact.stance;
+    const modeledRisk = impact?.modeledRisk ?? 0;
+    const modeledReadiness = impact?.modeledReadiness ?? 0;
+    const confidence = impact?.confidence ?? 0.2;
     const concerns = bottlenecks
       .filter((entry) => entry.frequency > 0)
       .slice(0, 3)
       .map((entry) => `${entry.key} (${formatPercent(entry.frequency)} run)`);
-    const highestRisk = [...relevant].sort(
-      (left, right) => right.delayedOrNonCompliantFrequency - left.delayedOrNonCompliantFrequency,
-    )[0];
-    const reasoning = [
-      `Risiko modeled delayed/non-compliant: ${formatPercent(modeledRisk)}.`,
-      `Readiness modeled: ${formatPercent(modeledReadiness)}.`,
+    const candidateConcerns = (impact?.conflictCandidateIds ?? [])
+      .flatMap((candidateId) => {
+        const candidate = impactMap.conflictCandidates.find(({ id }) => id === candidateId);
+        return candidate ? [candidate.rationale] : [];
+      })
+      .slice(0, 3);
+    const reasoning = impact?.explanation ?? [
+      'Normative atom belum cukup untuk membandingkan regulasi fokus terhadap baseline.',
     ];
-    if (highestRisk) {
-      reasoning.push(
-        `Obligation paling berisiko: ${highestRisk.obligationName} (${formatPercent(highestRisk.delayedOrNonCompliantFrequency)}).`,
-      );
-    }
     return {
       stakeholderId: stakeholder.id,
       stakeholderName: stakeholder.name,
       stance,
+      ruleClassification: impact?.classification ?? 'insufficient_evidence',
+      stanceProbabilities,
+      conflictCandidateIds: [...(impact?.conflictCandidateIds ?? [])],
       modeledRisk,
       modeledReadiness,
       confidence,
       influence: stakeholderInfluence(stakeholder),
+      reasoningFactors: structuredClone(impact?.reasoningFactors ?? []),
       reasoning,
       likelyActions: likelyActionsFor(stance),
-      concerns,
+      concerns: [...candidateConcerns, ...concerns].slice(0, 5),
       simulatedQuote: simulatedQuote(stakeholder.name, stance, modeledRisk),
-      evidenceIds: unique(relevant.flatMap((result) => result.evidenceIds)),
+      evidenceIds: [...(impact?.evidenceIds ?? [])],
       limitation:
-        'Reaksi ini diturunkan secara deterministik dari state simulasi; bukan opini, kutipan, atau prediksi perilaku stakeholder nyata.',
+        'Reaksi ini menggabungkan perbandingan aturan deterministik dan frekuensi state Monte Carlo; bukan opini, kutipan, atau pernyataan resmi stakeholder.',
     };
-  });
+    });
 }
 
 function snapshotAssumptions(snapshot: SimulationSnapshot): SimulationAssumptionResponse[] {
@@ -413,16 +413,6 @@ function buildLimitations(
   return limitations;
 }
 
-function stanceFor(
-  modeledRisk: number,
-  modeledReadiness: number,
-): SimulationStakeholderReactionResponse['stance'] {
-  if (modeledRisk >= 0.6) return 'resistant';
-  if (modeledRisk >= 0.3) return 'concerned';
-  if (modeledReadiness >= 0.65) return 'supportive';
-  return 'neutral';
-}
-
 function likelyActionsFor(stance: SimulationStakeholderReactionResponse['stance']): string[] {
   const actions: Record<SimulationStakeholderReactionResponse['stance'], string[]> = {
     supportive: ['melanjutkan persiapan implementasi', 'memantau pemenuhan obligation'],
@@ -467,10 +457,6 @@ function unique(values: string[]): string[] {
 
 function average(values: number[]): number {
   return values.length === 0 ? 0 : values.reduce((sum, value) => sum + value, 0) / values.length;
-}
-
-function clamp(value: number): number {
-  return Math.max(0, Math.min(1, value));
 }
 
 function formatPercent(value: number): string {

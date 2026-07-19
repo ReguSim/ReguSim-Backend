@@ -24,10 +24,24 @@ const ALLOWED_TRANSITIONS: Record<ObligationState, ReadonlySet<ObligationState>>
   not_assessed: new Set(['assessing', 'exempt']),
   assessing: new Set(['clarification_requested', 'preparing', 'objecting', 'exempt']),
   clarification_requested: new Set(['assessing', 'preparing', 'objecting', 'exempt']),
-  preparing: new Set(['assessing', 'compliant', 'partially_compliant', 'delayed', 'objecting', 'exempt']),
+  preparing: new Set([
+    'assessing',
+    'compliant',
+    'partially_compliant',
+    'delayed',
+    'objecting',
+    'exempt',
+  ]),
   compliant: new Set(['assessing', 'preparing', 'partially_compliant', 'exempt']),
   partially_compliant: new Set(['preparing', 'compliant', 'delayed', 'non_compliant', 'exempt']),
-  delayed: new Set(['preparing', 'partially_compliant', 'compliant', 'non_compliant', 'objecting', 'exempt']),
+  delayed: new Set([
+    'preparing',
+    'partially_compliant',
+    'compliant',
+    'non_compliant',
+    'objecting',
+    'exempt',
+  ]),
   objecting: new Set(['assessing', 'clarification_requested', 'preparing', 'exempt']),
   non_compliant: new Set(['assessing', 'preparing', 'partially_compliant', 'compliant', 'exempt']),
   exempt: new Set(['assessing']),
@@ -56,7 +70,10 @@ export function decideTransition(
 
   if (current === 'not_assessed') {
     return event.type === 'regulation_published'
-      ? guarded(current, deterministic('assessing', 'publication.starts_assessment', 'REGULATION_PUBLISHED'))
+      ? guarded(
+          current,
+          deterministic('assessing', 'publication.starts_assessment', 'REGULATION_PUBLISHED'),
+        )
       : null;
   }
 
@@ -75,7 +92,11 @@ export function decideTransition(
     if (event.type === 'system_failure' || event.type === 'external_shock') {
       return guarded(
         current,
-        deterministic('preparing', 'disruption.reopens_preparation', 'DISRUPTION_REQUIRES_REMEDIATION'),
+        deterministic(
+          'preparing',
+          'disruption.reopens_preparation',
+          'DISRUPTION_REQUIRES_REMEDIATION',
+        ),
       );
     }
     return null;
@@ -155,7 +176,9 @@ export function decideTransition(
 
   if (current === 'partially_compliant') {
     if (
-      (event.type === 'vendor_ready' || event.type === 'budget_approved' || event.type === 'guidance_issued') &&
+      (event.type === 'vendor_ready' ||
+        event.type === 'budget_approved' ||
+        event.type === 'guidance_issued') &&
       factors.readiness >= ruleSet.thresholds.readinessForCompliance
     ) {
       return guarded(
@@ -168,7 +191,11 @@ export function decideTransition(
         current,
         factors.netFeasibility >= -0.05
           ? deterministic('delayed', 'deadline.partial_delay', 'PARTIAL_GAP_AFTER_DEADLINE')
-          : deterministic('non_compliant', 'enforcement.partial_failure', 'ENFORCEMENT_WITH_OPEN_GAP'),
+          : deterministic(
+              'non_compliant',
+              'enforcement.partial_failure',
+              'ENFORCEMENT_WITH_OPEN_GAP',
+            ),
       );
     }
     return null;
@@ -290,10 +317,7 @@ function deterministic(
   return { nextState, ruleId, reasonCode, transitionProbability: 1, sampledValue: null };
 }
 
-function guarded(
-  before: ObligationState,
-  decision: TransitionDecision,
-): TransitionDecision | null {
+function guarded(before: ObligationState, decision: TransitionDecision): TransitionDecision | null {
   if (before === decision.nextState) {
     return null;
   }

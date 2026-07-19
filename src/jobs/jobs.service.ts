@@ -4,17 +4,44 @@ import type { JobResponse, JobStatus, JobType } from '../contracts/api-contract'
 import { DatabaseManagerService } from '../persistence/database-manager.service';
 import { json, readJsonRow, readJsonRows } from '../persistence/json-store';
 
+type ResumableJobType = 'document_import' | 'compiler' | 'embedding_index';
+
+interface RecoveryState {
+  documentImports: Array<{ jobId: string; documentId: string }>;
+  compilerJobs: Array<{ jobId: string; projectId: string }>;
+  embeddingJobs: Array<{ jobId: string; projectId: string }>;
+}
+
 @Injectable()
 export class JobsService implements OnModuleInit {
+  private recovery: RecoveryState | null = null;
+
   constructor(private readonly databases: DatabaseManagerService) {}
 
   onModuleInit(): void {
-    this.recoverDocumentImports();
+    this.recoverInterruptedJobs();
   }
 
   recoverDocumentImports(): Array<{ jobId: string; documentId: string }> {
+    return this.recoverInterruptedJobs().documentImports.map((entry) => ({ ...entry }));
+  }
+
+  recoverCompilerJobs(): Array<{ jobId: string; projectId: string }> {
+    return this.recoverInterruptedJobs().compilerJobs.map((entry) => ({ ...entry }));
+  }
+
+  recoverEmbeddingJobs(): Array<{ jobId: string; projectId: string }> {
+    return this.recoverInterruptedJobs().embeddingJobs.map((entry) => ({ ...entry }));
+  }
+
+  private recoverInterruptedJobs(): RecoveryState {
+    if (this.recovery) return this.recovery;
     const completedAt = new Date().toISOString();
-    const resumable: Array<{ jobId: string; documentId: string }> = [];
+    const recovery: RecoveryState = {
+      documentImports: [],
+      compilerJobs: [],
+      embeddingJobs: [],
+    };
     for (const projectId of this.databases.listProjectIds()) {
       const database = this.databases.get(projectId);
       const interrupted = readJsonRows<JobResponse>(
@@ -29,51 +56,55 @@ export class JobsService implements OnModuleInit {
       database.exec('BEGIN IMMEDIATE');
       try {
         for (const job of interrupted) {
-          if (job.type === 'document_import') {
-            const checkpoint = database
-              .prepare(
-                `SELECT document_id, stage FROM document_import_checkpoints
-                 WHERE job_id = ? AND project_id = ?`,
-              )
-              .get(job.id, projectId) as { document_id: string; stage: string } | undefined;
-            if (checkpoint?.stage === 'completed') {
-              const completed: JobResponse = {
-                ...job,
-                status: 'completed',
-                progress: 1,
-                phase: 'completed',
-                resultRef: checkpoint.document_id,
-                errorCode: null,
-                errorMessage: null,
-                completedAt,
-              };
-              update.run(completed.status, json(completed), completedAt, completed.id);
-              continue;
+          const checkpoint = isResumableJobType(job.type)
+            ? checkpointFor(database, job.type, job.id, projectId)
+            : undefined;
+          if (checkpoint?.stage === 'completed') {
+            const completed: JobResponse = {
+              ...job,
+              status: 'completed',
+              progress: 1,
+              phase: 'completed',
+              resultRef: checkpoint.resultRef,
+              errorCode: null,
+              errorMessage: null,
+              completedAt,
+            };
+            update.run(completed.status, json(completed), completedAt, completed.id);
+            continue;
+          }
+          if (checkpoint && checkpoint.stage !== 'completed' && !job.cancelRequested) {
+            const recovered: JobResponse = {
+              ...job,
+              status: 'queued',
+              phase: `resume_${checkpoint.stage}`,
+              errorCode: null,
+              errorMessage: null,
+              startedAt: null,
+              completedAt: null,
+            };
+            update.run(recovered.status, json(recovered), completedAt, recovered.id);
+            if (job.type === 'document_import') {
+              recovery.documentImports.push({
+                jobId: recovered.id,
+                documentId: checkpoint.documentId,
+              });
+            } else if (job.type === 'compiler') {
+              recovery.compilerJobs.push({ jobId: recovered.id, projectId });
+            } else {
+              recovery.embeddingJobs.push({ jobId: recovered.id, projectId });
             }
-            if (checkpoint && checkpoint.stage !== 'completed' && !job.cancelRequested) {
-              const recovered: JobResponse = {
-                ...job,
-                status: 'queued',
-                phase: `resume_${checkpoint.stage}`,
-                errorCode: null,
-                errorMessage: null,
-                startedAt: null,
-                completedAt: null,
-              };
-              update.run(recovered.status, json(recovered), completedAt, recovered.id);
-              resumable.push({ jobId: recovered.id, documentId: checkpoint.document_id });
-              continue;
-            }
-            if (checkpoint && job.cancelRequested) {
-              const cancelled: JobResponse = {
-                ...job,
-                status: 'cancelled',
-                phase: 'cancelled',
-                completedAt,
-              };
-              update.run(cancelled.status, json(cancelled), completedAt, cancelled.id);
-              continue;
-            }
+            continue;
+          }
+          if (checkpoint && job.cancelRequested) {
+            const cancelled: JobResponse = {
+              ...job,
+              status: 'cancelled',
+              phase: 'cancelled',
+              completedAt,
+            };
+            update.run(cancelled.status, json(cancelled), completedAt, cancelled.id);
+            continue;
           }
           const recovered: JobResponse = {
             ...job,
@@ -92,7 +123,8 @@ export class JobsService implements OnModuleInit {
         throw error;
       }
     }
-    return resumable;
+    this.recovery = recovery;
+    return recovery;
   }
 
   create(projectId: string, type: JobType, phase = 'queued'): JobResponse {
@@ -119,6 +151,7 @@ export class JobsService implements OnModuleInit {
          VALUES (?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(job.id, projectId, type, job.status, json(job), now, now);
+    this.databases.registerResource('jobs', job.id, projectId);
     return job;
   }
 
@@ -225,6 +258,34 @@ export class JobsService implements OnModuleInit {
   private notFound(): NotFoundException {
     return new NotFoundException({ code: 'JOB_NOT_FOUND', message: 'Job tidak ditemukan.' });
   }
+}
+
+function isResumableJobType(type: JobResponse['type']): type is ResumableJobType {
+  return type === 'document_import' || type === 'compiler' || type === 'embedding_index';
+}
+
+function checkpointFor(
+  database: ReturnType<DatabaseManagerService['get']>,
+  type: ResumableJobType,
+  jobId: string,
+  projectId: string,
+): { documentId: string; stage: string; resultRef: string } | undefined {
+  if (type === 'document_import') {
+    const row = database
+      .prepare(
+        `SELECT document_id, stage FROM document_import_checkpoints
+         WHERE job_id = ? AND project_id = ?`,
+      )
+      .get(jobId, projectId) as { document_id: string; stage: string } | undefined;
+    return row
+      ? { documentId: row.document_id, stage: row.stage, resultRef: row.document_id }
+      : undefined;
+  }
+  const table = type === 'compiler' ? 'compiler_job_checkpoints' : 'embedding_index_checkpoints';
+  const row = database
+    .prepare(`SELECT stage FROM ${table} WHERE job_id = ? AND project_id = ?`)
+    .get(jobId, projectId) as { stage: string } | undefined;
+  return row ? { documentId: '', stage: row.stage, resultRef: projectId } : undefined;
 }
 
 function isTerminal(status: JobStatus): boolean {

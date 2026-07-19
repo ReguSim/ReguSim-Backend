@@ -340,10 +340,15 @@ export interface Obligation {
   id: Id;
   projectId: Id;
   name: string;
+  /** Preserved from the accepted compiler candidate for deterministic rule comparison. */
+  modality?: ClauseModality;
   action: string;
   object: string | null;
   trigger: string | null;
   deadline: string | null;
+  frequency?: string | null;
+  threshold?: string | null;
+  sector?: string | null;
   exception: string | null;
   sanctionOrConsequence: string | null;
   sourceCandidateId: Id | null;
@@ -436,6 +441,75 @@ export interface Scenario {
   randomSeed: number;
   runCount: number;
   author: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/**
+ * Persisted, user-facing projection of the automatic Quick Simulation setup.
+ * It deliberately records the internal immutable artifacts without making the
+ * ordinary flow expose compiler, delta, assignment, or snapshot terminology.
+ */
+export type QuickPreparationStatus = 'awaiting_documents' | 'compiling' | 'ready' | 'blocked';
+
+/**
+ * Small, meaningful controls exposed by the ordinary Quick Simulation flow.
+ * They are persisted with the prepared scenario so that a result can always
+ * be reproduced without exposing the full analyst scenario editor.
+ */
+export type QuickScenarioProfile =
+  | 'balanced'
+  | 'deadline_pressure'
+  | 'implementation_stress'
+  | 'edge_case_coverage';
+
+export interface QuickSimulationOptions {
+  runCount: 100 | 200 | 500 | 1000;
+  horizonDays: 30 | 90 | 180;
+  profile: QuickScenarioProfile;
+}
+
+export type QuickScopeReason =
+  | 'direct_subject'
+  | 'reporting_recipient'
+  | 'supervisory_authority'
+  | 'sector_dependency'
+  | 'baseline_relation'
+  | 'data_sharing_counterparty';
+
+export interface QuickSimulationScopeEntity {
+  stakeholderId: Id;
+  name: string;
+  type: string;
+  reasons: QuickScopeReason[];
+  confidence: number;
+}
+
+export interface QuickPreparationIssue {
+  code: string;
+  message: string;
+  detail?: string;
+}
+
+export interface QuickSimulationPreparation {
+  id: Id;
+  projectId: Id;
+  status: QuickPreparationStatus;
+  focusDocumentId: Id | null;
+  focusDocumentTitle: string | null;
+  policyQuestion: string;
+  options: QuickSimulationOptions;
+  scope: QuickSimulationScopeEntity[];
+  obligations: Array<{ id: Id; label: string; deadline: string | null }>;
+  coordinationSignals: string[];
+  assumptions: string[];
+  evidenceCoverage: { acceptedCandidateCount: number; confidence: number; summary: string };
+  warnings: QuickPreparationIssue[];
+  blockers: QuickPreparationIssue[];
+  scenarioId: Id | null;
+  evidenceSnapshotVersion: string | null;
+  policyDeltaIds: Id[];
+  inputHash: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -535,6 +609,182 @@ export interface SimulationSnapshot {
   graphComposition?: ProjectGraphComposition;
   /** Compact source identity duplicated into the public run manifest. */
   sourceComposition?: SimulationSourceComposition;
+  /** Immutable simulation-ready sidecar from the bound baseline pack. */
+  regulatoryAnalysis?: RegulatoryAnalysisCorpus;
+}
+
+export type RegulatoryAtomSource =
+  'baseline' | 'project_context' | 'focus_regulation' | 'project_overlay';
+
+export interface RegulatoryRuleAtom {
+  id: Id;
+  documentId: Id | null;
+  issuer: string | null;
+  modality: ClauseModality;
+  subject: {
+    type: string | null;
+    label: string | null;
+    resolutionStatus: 'resolved' | 'needs_review';
+  };
+  action: string;
+  object: string | null;
+  trigger: string | null;
+  deadline: string | null;
+  frequency: string | null;
+  threshold: string | null;
+  exception: string | null;
+  sanctionOrConsequence: string | null;
+  sectors: string[];
+  applicabilityConditions: string[];
+  implementationDependencies: string[];
+  effectiveAt: string | null;
+  evidenceIds: Id[];
+  sourceAnchors: SourceAnchor[];
+  confidence: number;
+  reviewStatus: 'approved' | 'needs_review' | 'unverified';
+  source: RegulatoryAtomSource;
+}
+
+export interface StakeholderRegulatoryProfile {
+  id: Id;
+  label: string;
+  stakeholderType: string;
+  applicabilityCriteria: string[];
+  sectors: string[];
+  governingAuthorities: string[];
+  applicableAtomIds: Id[];
+  sourceDocumentIds: Id[];
+  coverageStatus: 'covered' | 'partial' | 'unverified';
+  confidence: number;
+  reviewStatus: 'approved' | 'needs_review' | 'unverified';
+}
+
+export type RegulatoryConflictPatternId =
+  | 'obligation_vs_prohibition'
+  | 'incompatible_obligations'
+  | 'authority_overlap'
+  | 'definition_inconsistency'
+  | 'reporting_duplication_or_inconsistency'
+  | 'deadline_incompatibility'
+  | 'scope_overlap'
+  | 'implementation_dependency_gap';
+
+export interface RegulatoryConflictPattern {
+  id: RegulatoryConflictPatternId;
+  label: string;
+  description: string;
+  defaultSeverity: number;
+  reviewRequired: boolean;
+}
+
+export interface RegulatorySimulationParameterDefinition {
+  id: string;
+  unit: string | null;
+  impactDirection: 'increases_risk' | 'decreases_risk' | 'contextual';
+  allowedDistributions: Array<'fixed' | 'triangular' | 'beta' | 'uniform' | 'lognormal'>;
+  minimum: number | null;
+  maximum: number | null;
+  requiresAnalystInput: boolean;
+  provenanceRequirement: string;
+}
+
+export interface RegulatoryAnalysisCorpus {
+  schemaVersion: 'regusim-regulatory-analysis/1.0';
+  normativeAtoms: RegulatoryRuleAtom[];
+  stakeholderProfiles: StakeholderRegulatoryProfile[];
+  conflictPatterns: RegulatoryConflictPattern[];
+  simulationParameters: RegulatorySimulationParameterDefinition[];
+  limitations: string[];
+}
+
+export type RegulatoryImpactClassification =
+  'aligned' | 'additive' | 'overlap' | 'conflict' | 'needs_harmonization' | 'insufficient_evidence';
+
+export interface RegulatoryConflictCandidate {
+  id: Id;
+  patternId: RegulatoryConflictPatternId;
+  classification: Exclude<RegulatoryImpactClassification, 'aligned' | 'additive'>;
+  focusAtomIds: Id[];
+  baselineAtomIds: Id[];
+  stakeholderIds: Id[];
+  severity: number;
+  confidence: number;
+  rationale: string;
+  deterministicSignals: string[];
+  evidenceIds: Id[];
+  reviewStatus: 'machine_candidate' | 'needs_review' | 'approved' | 'rejected';
+}
+
+export type StakeholderStanceReasonEffect =
+  | 'supports'
+  | 'neutral'
+  | 'raises_concern'
+  | 'raises_objection';
+
+export interface StakeholderStanceReason {
+  id: Id;
+  effect: StakeholderStanceReasonEffect;
+  category:
+    | 'rule_alignment'
+    | 'rule_conflict'
+    | 'rule_overlap'
+    | 'additional_obligation'
+    | 'monte_carlo_outcome'
+    | 'evidence_gap';
+  summary: string;
+  focusAtomId: Id | null;
+  baselineAtomId: Id | null;
+  focusRule: string | null;
+  baselineRule: string | null;
+  patternId: RegulatoryConflictPatternId | null;
+  confidence: number;
+  evidenceIds: Id[];
+}
+
+export interface StakeholderImpactAssessment {
+  stakeholderId: Id;
+  stakeholderName: string;
+  profileId: Id | null;
+  simulationCoverage: 'modeled' | 'not_in_scenario';
+  coverageStatus: 'covered' | 'partial' | 'unverified';
+  classification: RegulatoryImpactClassification;
+  affectedByFocusAtomIds: Id[];
+  relevantBaselineAtomIds: Id[];
+  conflictCandidateIds: Id[];
+  stance: 'supportive' | 'neutral' | 'concerned' | 'resistant' | 'not_modeled';
+  stanceProbabilities: {
+    supportive: number;
+    neutral: number;
+    concerned: number;
+    resistant: number;
+  } | null;
+  modeledRisk: number | null;
+  modeledReadiness: number | null;
+  confidence: number;
+  evidenceIds: Id[];
+  assumptionKeys: string[];
+  reasoningFactors: StakeholderStanceReason[];
+  explanation: string[];
+}
+
+export interface RegulatoryImpactLink {
+  id: Id;
+  sourceId: Id;
+  targetId: Id;
+  relation: 'affects' | 'overlaps_with' | 'conflicts_with' | 'requires_harmonization';
+  candidateIds: Id[];
+  evidenceIds: Id[];
+}
+
+export interface RegulatoryImpactMap {
+  methodologyVersion: 'regusim-rule-impact/1.0';
+  focusRuleAtomIds: Id[];
+  baselineRuleAtomIds: Id[];
+  atoms: RegulatoryRuleAtom[];
+  conflictCandidates: RegulatoryConflictCandidate[];
+  stakeholders: StakeholderImpactAssessment[];
+  links: RegulatoryImpactLink[];
+  limitations: string[];
 }
 
 export interface SimulationRunResult {

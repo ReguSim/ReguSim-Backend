@@ -28,6 +28,7 @@ import type { upsertScenarioSchema } from '../domain/schemas';
 import { AuditService } from '../persistence/audit.service';
 import { DatabaseManagerService } from '../persistence/database-manager.service';
 import { EvidenceStateService } from '../persistence/evidence-state.service';
+import { ContextPackRegistryService } from '../persistence/context-pack-registry.service';
 import { json, readJsonRow, readJsonRows, transaction } from '../persistence/json-store';
 import { ProjectsService } from '../projects/projects.service';
 import { ExactVectorIndex } from '../retrieval/exact-vector-index';
@@ -49,6 +50,7 @@ export class ScenariosService {
     private readonly evidenceState: EvidenceStateService,
     @Optional() vectorIndex?: ExactVectorIndex,
     @Optional() private readonly graphComposition?: GraphCompositionService,
+    @Optional() private readonly contextPacks?: ContextPackRegistryService,
   ) {
     this.vectorIndex = vectorIndex ?? new ExactVectorIndex(databases);
   }
@@ -123,6 +125,7 @@ export class ScenariosService {
       }
       this.syncScenarioAssumptions(scenario, latest);
     });
+    this.databases.registerResource('scenarios', scenario.id, projectId);
     this.audit.append(projectId, {
       action:
         latest && latest.status !== 'frozen' ? 'scenario.updated' : 'scenario.version_created',
@@ -355,6 +358,10 @@ export class ScenariosService {
           graphSnapshotHash: graphComposition.snapshotHash,
         }
       : undefined;
+    const regulatoryAnalysis =
+      graphComposition && this.contextPacks
+        ? this.contextPacks.getRegulatoryAnalysis(graphComposition.baseline)
+        : undefined;
     return {
       scenario: structuredClone(scenario),
       stakeholders,
@@ -381,6 +388,7 @@ export class ScenariosService {
             sourceComposition: sourceComposition!,
           }
         : {}),
+      ...(regulatoryAnalysis ? { regulatoryAnalysis: structuredClone(regulatoryAnalysis) } : {}),
     };
   }
 

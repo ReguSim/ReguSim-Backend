@@ -42,6 +42,17 @@ describe('DocumentParserService', () => {
     expect(parsed.warnings[0]).toContain('tidak valid sebagai UTF-8');
   });
 
+  it('chunks long passages on token boundaries with deterministic overlap and one source anchor', async () => {
+    const words = Array.from({ length: 900 }, (_, index) => `kata${index}`).join(' ');
+    const parsed = await parser.parse('txt', Buffer.from(words, 'utf8'));
+
+    expect(parsed.passages).toHaveLength(3);
+    expect(parsed.passages.every((passage) => passage.text.split(/\s+/u).length <= 420)).toBe(true);
+    expect(parsed.passages.map((passage) => passage.anchor.paragraph)).toEqual([1, 1, 1]);
+    expect(parsed.passages[1]?.text.startsWith('kata356')).toBe(true);
+    expect(parsed.passages[2]?.text.startsWith('kata712')).toBe(true);
+  });
+
   it('rejects UTF-16 big-endian input explicitly', async () => {
     await expectExceptionCode(
       parser.parse('txt', Buffer.from([0xfe, 0xff, 0x00, 0x41])),

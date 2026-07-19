@@ -504,10 +504,11 @@ function buildClaims(
   }
 
   for (const reaction of results.reactions) {
+    const primaryReason = reaction.reasoningFactors?.[0];
     add(
       ['entity-reactions'],
       'SIMULATED',
-      `Stance modeled ${reaction.stakeholderName}: ${reaction.stance}, risiko ${percent(reaction.modeledRisk)}, readiness ${percent(reaction.modeledReadiness)}.`,
+      `Stance modeled ${reaction.stakeholderName}: ${reaction.stance}; klasifikasi aturan ${reaction.ruleClassification}; risiko ${percent(reaction.modeledRisk)}, readiness ${percent(reaction.modeledReadiness)}, kandidat conflict/overlap ${reaction.conflictCandidateIds.length}. Alasan utama: ${primaryReason?.summary ?? reaction.reasoning[0] ?? 'belum tersedia'}`,
       reaction.evidenceIds,
       assumptionKeys,
     );
@@ -745,6 +746,9 @@ function buildStructuredReport(
       },
     },
     reactions: structuredClone(results.reactions),
+    obligationImpacts: structuredClone(results.obligations),
+    coordinationCandidates: structuredClone(results.impactMap.conflictCandidates),
+    timeline: structuredClone(results.timeline),
     assumptions: structuredClone(results.assumptions),
     manifest: structuredClone(results.manifest),
     limitations,
@@ -812,11 +816,18 @@ function renderMarkdown(
   }
   lines.push('## Reaksi stakeholder (simulated)', '');
   for (const reaction of report.reactions) {
+    const primaryReason = reaction.reasoningFactors?.[0];
     lines.push(
       `### ${reaction.stakeholderName}`,
       '',
       `- **SIMULATED** — Stance modeled: ${reaction.stance}`,
+      `- **DERIVED** — Rule classification: ${reaction.ruleClassification}`,
+      `- **SIMULATED** — Probabilitas supportive/neutral/concerned/resistant: ${percent(reaction.stanceProbabilities.supportive)} / ${percent(reaction.stanceProbabilities.neutral)} / ${percent(reaction.stanceProbabilities.concerned)} / ${percent(reaction.stanceProbabilities.resistant)}`,
+      `- **DERIVED** — Kandidat conflict/overlap: ${reaction.conflictCandidateIds.length}`,
       `- **SIMULATED** — Risk/readiness: ${percent(reaction.modeledRisk)} / ${percent(reaction.modeledReadiness)}`,
+      `- **DERIVED** — Alasan utama: ${primaryReason?.summary ?? reaction.reasoning[0] ?? 'belum tersedia'}`,
+      ...(primaryReason?.focusRule ? [`- **EVIDENCE-LINKED** — Aturan fokus: ${primaryReason.focusRule}`] : []),
+      ...(primaryReason?.baselineRule ? [`- **EVIDENCE-LINKED** — Aturan baseline pembanding: ${primaryReason.baselineRule}`] : []),
       `- **SIMULATED** — ${reaction.simulatedQuote}`,
       `- **DERIVED** — Limitation: ${reaction.limitation}`,
       '',

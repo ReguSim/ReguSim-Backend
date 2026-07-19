@@ -1,4 +1,10 @@
-import { BadRequestException, Inject, Injectable, Optional } from '@nestjs/common';
+import {
+  BadRequestException,
+  Inject,
+  Injectable,
+  Optional,
+  type OnModuleInit,
+} from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import type {
   BaselineBinding,
@@ -13,8 +19,10 @@ import {
   ContextPackRegistryService,
 } from '../persistence/context-pack-registry.service';
 import { DatabaseManagerService } from '../persistence/database-manager.service';
-import { readJsonRows } from '../persistence/json-store';
+import { AuditService } from '../persistence/audit.service';
+import { readJsonRow, readJsonRows } from '../persistence/json-store';
 import { ProjectsService } from '../projects/projects.service';
+import { JobsService } from '../jobs/jobs.service';
 import {
   EMBEDDING_PROVIDER,
   type EmbeddingManifest,
@@ -42,6 +50,7 @@ import type {
   NoAnswerReason,
   RetrievalDegradation,
 } from './retrieval.types';
+import type { JobResponse } from '../contracts/api-contract';
 
 interface PassageDocumentRow {
   id: string;
@@ -66,9 +75,28 @@ interface SemanticMatch {
   cosine: number;
 }
 
+type EmbeddingCheckpointStage = 'queued' | 'indexing' | 'rebuilding' | 'completed';
+
+interface EmbeddingIndexCheckpoint {
+  jobId: string;
+  projectId: string;
+  stage: EmbeddingCheckpointStage;
+  manifest: EmbeddingManifest | null;
+  lastPassageId: string | null;
+  processedPassages: number;
+  totalPassages: number;
+  indexed: number;
+  skippedUnchanged: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+const EMBEDDING_PASSAGE_BATCH_SIZE = 24;
+
 @Injectable()
-export class RetrievalService {
+export class RetrievalService implements OnModuleInit {
   private readonly legacyMigrationInFlight = new Map<string, Promise<void>>();
+  private readonly activeIndexJobs = new Set<string>();
 
   constructor(
     private readonly databases: DatabaseManagerService,
@@ -77,7 +105,33 @@ export class RetrievalService {
     @Inject(EMBEDDING_PROVIDER) private readonly embeddingProvider: EmbeddingProvider,
     @Optional() private readonly persistentVectorIndex?: PersistentVectorIndexService,
     @Optional() private readonly contextPacks?: ContextPackRegistryService,
+    @Optional() private readonly jobs?: JobsService,
+    @Optional() private readonly audit?: AuditService,
   ) {}
+
+  onModuleInit(): void {
+    if (!this.jobs) return;
+    for (const recovered of this.jobs.recoverEmbeddingJobs()) {
+      this.scheduleIndex(recovered.projectId, recovered.jobId);
+    }
+  }
+
+  queueIndex(projectId: string, idempotencyKey?: string): JobResponse {
+    const jobs = this.requireJobs();
+    this.projects.assertMutable(projectId);
+    return this.projects.withIdempotency(
+      projectId,
+      'retrieval.index',
+      idempotencyKey,
+      () => {
+        const job = jobs.create(projectId, 'embedding_index');
+        this.createIndexCheckpoint(projectId, job.id);
+        this.scheduleIndex(projectId, job.id);
+        return { id: job.id, value: job };
+      },
+      (jobId) => jobs.get(jobId),
+    );
+  }
 
   async indexProject(projectId: string, passageIds?: string[]): Promise<EmbeddingIndexResponse> {
     const project = this.projects.get(projectId);
@@ -238,7 +292,7 @@ export class RetrievalService {
       (pending.length > 0 || migratedLegacy > 0 || projectIndexDirty)
     ) {
       try {
-        this.persistentVectorIndex.rebuild(namespace, manifest);
+        await this.persistentVectorIndex.rebuildInWorker(namespace, manifest);
       } catch {
         degradations.push(degradation('SEMANTIC_UNAVAILABLE'));
       }
@@ -250,6 +304,240 @@ export class RetrievalService {
       manifest,
       degradations: uniqueDegradations(degradations),
     };
+  }
+
+  private scheduleIndex(projectId: string, jobId: string): void {
+    setImmediate(() => {
+      void this.processIndexJob(projectId, jobId);
+    });
+  }
+
+  private async processIndexJob(projectId: string, jobId: string): Promise<void> {
+    if (this.activeIndexJobs.has(jobId)) return;
+    const jobs = this.requireJobs();
+    this.activeIndexJobs.add(jobId);
+    try {
+      let checkpoint = this.getIndexCheckpoint(projectId, jobId);
+      if (checkpoint.stage === 'completed') {
+        jobs.complete(jobId, projectId);
+        return;
+      }
+      if (!this.embeddingProvider.isConfigured()) {
+        throw new Error('Embedding lokal belum dikonfigurasi.');
+      }
+      const manifest = checkpoint.manifest ?? (await this.resolveEmbeddingManifest());
+      if (!manifest) throw new Error('Manifest embedding tidak dapat diverifikasi.');
+      const project = this.projects.get(projectId);
+      const degradations: RetrievalDegradation[] = [];
+      await this.indexBaseline(project.baselineBinding, manifest, degradations);
+      const totalPassages = checkpoint.totalPassages || this.countIndexablePassages(projectId);
+      checkpoint = this.updateIndexCheckpoint(checkpoint, {
+        stage: 'indexing',
+        manifest,
+        totalPassages,
+      });
+      jobs.start(jobId, 'embedding_passages');
+      const namespace = projectVectorNamespace(projectId);
+      while (true) {
+        if (jobs.isCancellationRequested(jobId)) {
+          jobs.cancel(jobId);
+          return;
+        }
+        const passages = this.loadPassageBatch(projectId, checkpoint.lastPassageId);
+        if (passages.length === 0) break;
+        const hashes = new Map(passages.map((passage) => [passage.id, sha256(passage.text)]));
+        const unchanged = this.persistentVectorIndex
+          ? this.persistentVectorIndex.unchangedPassageIds(namespace, manifest, hashes)
+          : this.vectorIndex.unchangedPassageIds(projectId, passages, manifest);
+        const pending = passages.filter((passage) => !unchanged.has(passage.id));
+        let indexed = 0;
+        if (pending.length > 0) {
+          const embeddings = await this.embeddingProvider.embed(
+            pending.map((passage) => passage.text),
+            manifest,
+          );
+          if (this.persistentVectorIndex) {
+            const dimension = embeddings[0]?.length;
+            if (!dimension) throw new Error('Runtime embedding tidak mengembalikan vector.');
+            this.persistentVectorIndex.upsert(
+              namespace,
+              manifest,
+              pending.map((passage, index) => ({
+                passageId: passage.id,
+                documentId: passage.documentId,
+                textSha256: hashes.get(passage.id)!,
+                vector: embeddings[index]!,
+                metadata: { projectId, ordinal: passage.ordinal },
+              })),
+            );
+            this.persistentVectorIndex.markLegacyJsonMigrationComplete(
+              namespace,
+              manifest,
+              dimension,
+              0,
+            );
+          } else {
+            this.vectorIndex.upsert(projectId, pending, manifest, embeddings);
+          }
+          indexed = pending.length;
+        }
+        checkpoint = this.updateIndexCheckpoint(checkpoint, {
+          lastPassageId: passages.at(-1)!.id,
+          processedPassages: checkpoint.processedPassages + passages.length,
+          indexed: checkpoint.indexed + indexed,
+          skippedUnchanged: checkpoint.skippedUnchanged + unchanged.size,
+        });
+        jobs.progress(
+          jobId,
+          totalPassages === 0 ? 0.9 : 0.1 + (checkpoint.processedPassages / totalPassages) * 0.8,
+          `embedding_passages:${checkpoint.processedPassages}/${totalPassages}`,
+        );
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+      checkpoint = this.updateIndexCheckpoint(checkpoint, { stage: 'rebuilding' });
+      jobs.progress(jobId, 0.93, 'rebuilding_ann_index');
+      if (this.persistentVectorIndex) {
+        await this.persistentVectorIndex.rebuildInWorker(namespace, manifest);
+      }
+      checkpoint = this.updateIndexCheckpoint(checkpoint, { stage: 'completed' });
+      jobs.complete(jobId, projectId);
+      this.auditIndexCompleted(projectId, jobId, checkpoint, degradations);
+    } catch (error) {
+      jobs.fail(
+        jobId,
+        'EMBEDDING_INDEX_FAILED',
+        error instanceof Error ? error.message : 'Index embedding gagal.',
+      );
+    } finally {
+      this.activeIndexJobs.delete(jobId);
+    }
+  }
+
+  private createIndexCheckpoint(projectId: string, jobId: string): EmbeddingIndexCheckpoint {
+    const now = new Date().toISOString();
+    const checkpoint: EmbeddingIndexCheckpoint = {
+      jobId,
+      projectId,
+      stage: 'queued',
+      manifest: null,
+      lastPassageId: null,
+      processedPassages: 0,
+      totalPassages: 0,
+      indexed: 0,
+      skippedUnchanged: 0,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.databases
+      .get(projectId)
+      .prepare(
+        `INSERT INTO embedding_index_checkpoints(
+          job_id, project_id, stage, data_json, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(jobId, projectId, checkpoint.stage, JSON.stringify(checkpoint), now, now);
+    return checkpoint;
+  }
+
+  private getIndexCheckpoint(projectId: string, jobId: string): EmbeddingIndexCheckpoint {
+    const checkpoint = readJsonRow<EmbeddingIndexCheckpoint>(
+      this.databases.get(projectId),
+      'SELECT data_json FROM embedding_index_checkpoints WHERE job_id = ? AND project_id = ?',
+      jobId,
+      projectId,
+    );
+    if (!checkpoint) throw new Error('Checkpoint embedding index tidak ditemukan.');
+    return checkpoint;
+  }
+
+  private updateIndexCheckpoint(
+    current: EmbeddingIndexCheckpoint,
+    patch: Partial<
+      Pick<
+        EmbeddingIndexCheckpoint,
+        | 'stage'
+        | 'manifest'
+        | 'lastPassageId'
+        | 'processedPassages'
+        | 'totalPassages'
+        | 'indexed'
+        | 'skippedUnchanged'
+      >
+    >,
+  ): EmbeddingIndexCheckpoint {
+    const updated: EmbeddingIndexCheckpoint = {
+      ...current,
+      ...patch,
+      updatedAt: new Date().toISOString(),
+    };
+    this.databases
+      .get(current.projectId)
+      .prepare(
+        `UPDATE embedding_index_checkpoints
+         SET stage = ?, data_json = ?, updated_at = ? WHERE job_id = ?`,
+      )
+      .run(updated.stage, JSON.stringify(updated), updated.updatedAt, updated.jobId);
+    return updated;
+  }
+
+  private countIndexablePassages(projectId: string): number {
+    const row = this.databases
+      .get(projectId)
+      .prepare(
+        `SELECT COUNT(*) AS count FROM passages p JOIN documents d ON d.id = p.document_id
+         WHERE p.project_id = ? AND d.status IN ('ready', 'needs_review')`,
+      )
+      .get(projectId) as { count: number };
+    return Number(row.count);
+  }
+
+  private loadPassageBatch(projectId: string, afterId: string | null): Passage[] {
+    return (
+      this.databases
+        .get(projectId)
+        .prepare(
+          `SELECT p.id, p.project_id, p.document_id, p.ordinal, p.text, p.hierarchy_json, p.anchor_json
+           FROM passages p JOIN documents d ON d.id = p.document_id
+           WHERE p.project_id = ? AND d.status IN ('ready', 'needs_review')
+             AND (? IS NULL OR p.id > ?)
+           ORDER BY p.id LIMIT ?`,
+        )
+        .all(
+          projectId,
+          afterId,
+          afterId,
+          EMBEDDING_PASSAGE_BATCH_SIZE,
+        ) as unknown as PassageDocumentRow[]
+    ).map(mapPassage);
+  }
+
+  private auditIndexCompleted(
+    projectId: string,
+    jobId: string,
+    checkpoint: EmbeddingIndexCheckpoint,
+    degradations: RetrievalDegradation[],
+  ): void {
+    if (!this.audit) return;
+    this.audit.append(projectId, {
+      action: 'retrieval.embedding_index_completed',
+      objectType: 'embedding_index_job',
+      objectId: jobId,
+      details: {
+        indexed: checkpoint.indexed,
+        skippedUnchanged: checkpoint.skippedUnchanged,
+        totalPassages: checkpoint.totalPassages,
+        embeddingModelDigest: checkpoint.manifest?.version ?? null,
+        degradationCodes: uniqueDegradations(degradations)
+          .map((entry) => entry.code)
+          .join(','),
+      },
+    });
+  }
+
+  private requireJobs(): JobsService {
+    if (!this.jobs)
+      throw new Error('JobsService diperlukan untuk index embedding yang diantrikan.');
+    return this.jobs;
   }
 
   async search(projectId: string, input: RetrievalQueryInput): Promise<HybridRetrievalResponse> {
@@ -712,7 +1000,7 @@ export class RetrievalService {
     try {
       const stats = this.persistentVectorIndex.stats(namespace, manifest);
       if (pending.length > 0 || stats?.status === 'dirty') {
-        this.persistentVectorIndex.rebuild(namespace, manifest);
+        await this.persistentVectorIndex.rebuildInWorker(namespace, manifest);
       }
     } catch {
       degradations.push(degradation('SEMANTIC_UNAVAILABLE'));

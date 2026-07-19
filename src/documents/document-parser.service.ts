@@ -1,4 +1,8 @@
 import { Injectable, UnprocessableEntityException } from '@nestjs/common';
+import { closeSync, createReadStream, existsSync, openSync, readFileSync, readSync } from 'node:fs';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { Worker } from 'node:worker_threads';
 import type { DocumentKind, SourceAnchor } from '../domain/model';
 
 export interface ParsedPassage {
@@ -24,6 +28,14 @@ interface PageText {
 const MAX_PAGES = 1_000;
 const MAX_PASSAGES = 50_000;
 const PARSER_TIMEOUT_MS = 120_000;
+const TARGET_PASSAGE_TOKENS = 420;
+const PASSAGE_OVERLAP_TOKENS = 64;
+
+interface ParserWorkerMessage {
+  type: 'completed' | 'error';
+  parsed?: ParsedDocument;
+  message?: string;
+}
 
 @Injectable()
 export class DocumentParserService {
@@ -39,6 +51,52 @@ export class DocumentParserService {
       ocrGenerated: false,
       warnings: decoded.warning ? [decoded.warning] : [],
     };
+  }
+
+  async parseFile(kind: DocumentKind, sourcePath: string): Promise<ParsedDocument> {
+    const workerPath = join(__dirname, 'document-parser.worker.js');
+    if (process.env.NODE_ENV !== 'test' && existsSync(workerPath)) {
+      return this.parseInWorker(workerPath, kind, sourcePath);
+    }
+    return this.parseFileInline(kind, sourcePath);
+  }
+
+  async parseFileInline(kind: DocumentKind, sourcePath: string): Promise<ParsedDocument> {
+    if (kind === 'pdf') return this.parsePdf(readFileSync(sourcePath));
+    return parseTextFile(sourcePath);
+  }
+
+  private parseInWorker(
+    workerPath: string,
+    kind: DocumentKind,
+    sourcePath: string,
+  ): Promise<ParsedDocument> {
+    const worker = new Worker(workerPath, { workerData: { kind, sourcePath } });
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const fail = (error: Error): void => {
+        if (settled) return;
+        settled = true;
+        void worker.terminate();
+        reject(error);
+      };
+      worker.on('message', (message: unknown) => {
+        if (!isParserWorkerMessage(message)) {
+          fail(new Error('Worker parser mengirim respons tidak valid.'));
+          return;
+        }
+        if (message.type === 'error' || !message.parsed) {
+          fail(new Error(message.message ?? 'Worker parser gagal.'));
+          return;
+        }
+        settled = true;
+        resolve(message.parsed);
+      });
+      worker.on('error', fail);
+      worker.on('exit', (code) => {
+        if (!settled && code !== 0) fail(new Error(`Worker parser berhenti (exit ${code}).`));
+      });
+    });
   }
 
   private async parsePdf(buffer: Buffer): Promise<ParsedDocument> {
@@ -154,25 +212,14 @@ function structurePassages(pages: PageText[]): ParsedPassage[] {
         return;
       }
       paragraphNumber += 1;
-      passages.push({
-        ordinal: passages.length,
+      appendPassageChunks(passages, {
         text,
-        hierarchy: hierarchy.filter((entry): entry is string => entry !== undefined),
-        anchor: {
-          page: page.page,
-          section: hierarchy.at(-1) ?? null,
-          paragraph: paragraphNumber,
-          startOffset: paragraphStart,
-          endOffset: paragraphEnd,
-          excerpt: text.slice(0, 320),
-        },
+        hierarchy,
+        page: page.page,
+        paragraph: paragraphNumber,
+        startOffset: paragraphStart,
+        endOffset: paragraphEnd,
       });
-      if (passages.length > MAX_PASSAGES) {
-        throw new UnprocessableEntityException({
-          code: 'PASSAGE_LIMIT_EXCEEDED',
-          message: `Jumlah passage melewati batas ${MAX_PASSAGES}.`,
-        });
-      }
     };
 
     for (const rawLine of lines) {
@@ -201,6 +248,167 @@ function structurePassages(pages: PageText[]): ParsedPassage[] {
     globalOffset += normalized.length + 1;
   }
   return passages;
+}
+
+async function parseTextFile(sourcePath: string): Promise<ParsedDocument> {
+  const prefix = readPrefix(sourcePath);
+  // UTF-16 is uncommon for a corpus but must remain explicit. It takes the
+  // compatibility path rather than silently corrupting a streamed UTF-8 read.
+  if (prefix[0] === 0xff && prefix[1] === 0xfe) {
+    const decoded = decodeText(readFileSync(sourcePath));
+    return {
+      passages: structurePassages([{ page: null, text: decoded.text }]),
+      pageCount: null,
+      hasTextLayer: decoded.text.trim().length > 0,
+      ocrGenerated: false,
+      warnings: decoded.warning ? [decoded.warning] : [],
+    };
+  }
+  if (prefix[0] === 0xfe && prefix[1] === 0xff) {
+    throw new UnprocessableEntityException({
+      code: 'UNSUPPORTED_TEXT_ENCODING',
+      message: 'UTF-16 big-endian belum didukung. Simpan ulang sebagai UTF-8.',
+    });
+  }
+  const builder = new TextPassageBuilder();
+  const input = createReadStream(sourcePath, { encoding: 'utf8', highWaterMark: 64 * 1024 });
+  const reader = createInterface({ input, crlfDelay: Infinity });
+  for await (const line of reader) {
+    builder.append(line);
+  }
+  const passages = builder.finish();
+  return {
+    passages,
+    pageCount: null,
+    hasTextLayer: passages.length > 0,
+    ocrGenerated: false,
+    warnings: [],
+  };
+}
+
+function readPrefix(path: string): Buffer {
+  const descriptor = openSync(path, 'r');
+  try {
+    const prefix = Buffer.alloc(2);
+    readSync(descriptor, prefix, 0, prefix.length, 0);
+    return prefix;
+  } finally {
+    closeSync(descriptor);
+  }
+}
+
+class TextPassageBuilder {
+  private readonly passages: ParsedPassage[] = [];
+  private readonly hierarchy: string[] = [];
+  private paragraphLines: string[] = [];
+  private paragraphStart = 0;
+  private paragraphEnd = 0;
+  private globalOffset = 0;
+  private paragraphNumber = 0;
+
+  append(rawLine: string): void {
+    const line = rawLine.trim();
+    if (!line) {
+      this.flush();
+      this.globalOffset += rawLine.length + 1;
+      this.paragraphStart = this.globalOffset;
+      return;
+    }
+    const heading = classifyHeading(line);
+    if (heading) {
+      this.flush();
+      this.hierarchy.splice(heading.level - 1);
+      this.hierarchy[heading.level - 1] = heading.title;
+      this.paragraphStart = this.globalOffset;
+    }
+    if (this.paragraphLines.length === 0) this.paragraphStart = this.globalOffset;
+    this.paragraphLines.push(line);
+    this.paragraphEnd = this.globalOffset + rawLine.length;
+    this.globalOffset += rawLine.length + 1;
+  }
+
+  finish(): ParsedPassage[] {
+    this.flush();
+    return this.passages;
+  }
+
+  private flush(): void {
+    const text = this.paragraphLines.join(' ').replace(/\s+/g, ' ').trim();
+    this.paragraphLines = [];
+    if (!text) return;
+    this.paragraphNumber += 1;
+    appendPassageChunks(this.passages, {
+      text,
+      hierarchy: this.hierarchy,
+      page: null,
+      paragraph: this.paragraphNumber,
+      startOffset: this.paragraphStart,
+      endOffset: this.paragraphEnd,
+    });
+  }
+}
+
+function appendPassageChunks(
+  passages: ParsedPassage[],
+  input: {
+    text: string;
+    hierarchy: string[];
+    page: number | null;
+    paragraph: number;
+    startOffset: number;
+    endOffset: number;
+  },
+): void {
+  for (const chunk of tokenChunks(input.text)) {
+    passages.push({
+      ordinal: passages.length,
+      text: chunk.text,
+      hierarchy: input.hierarchy.filter((entry): entry is string => entry !== undefined),
+      anchor: {
+        page: input.page,
+        section: input.hierarchy.at(-1) ?? null,
+        paragraph: input.paragraph,
+        startOffset: input.startOffset + chunk.startOffset,
+        endOffset: Math.min(input.endOffset, input.startOffset + chunk.endOffset),
+        excerpt: chunk.text.slice(0, 320),
+      },
+    });
+    if (passages.length > MAX_PASSAGES) {
+      throw new UnprocessableEntityException({
+        code: 'PASSAGE_LIMIT_EXCEEDED',
+        message: `Jumlah passage melewati batas ${MAX_PASSAGES}.`,
+      });
+    }
+  }
+}
+
+function tokenChunks(
+  text: string,
+): Array<{ text: string; startOffset: number; endOffset: number }> {
+  const tokens = [...text.matchAll(/\S+\s*/gu)];
+  if (tokens.length <= TARGET_PASSAGE_TOKENS) {
+    return [{ text, startOffset: 0, endOffset: text.length }];
+  }
+  const chunks: Array<{ text: string; startOffset: number; endOffset: number }> = [];
+  const step = TARGET_PASSAGE_TOKENS - PASSAGE_OVERLAP_TOKENS;
+  for (let start = 0; start < tokens.length; start += step) {
+    const end = Math.min(tokens.length, start + TARGET_PASSAGE_TOKENS);
+    const startOffset = tokens[start]!.index ?? 0;
+    const last = tokens[end - 1]!;
+    const endOffset = (last.index ?? 0) + last[0].length;
+    chunks.push({ text: text.slice(startOffset, endOffset).trim(), startOffset, endOffset });
+    if (end === tokens.length) break;
+  }
+  return chunks;
+}
+
+function isParserWorkerMessage(value: unknown): value is ParserWorkerMessage {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'type' in value &&
+    ((value.type === 'completed' && 'parsed' in value) || value.type === 'error')
+  );
 }
 
 function classifyHeading(line: string): { level: number; title: string } | null {

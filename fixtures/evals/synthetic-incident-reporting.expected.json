@@ -2,12 +2,7 @@
   "fixtureVersion": "1.0.0",
   "source": "fixtures/regulations/synthetic-incident-reporting.md",
   "disclaimer": "Synthetic evaluation fixture; not an actual regulation.",
-  "requiredActors": [
-    "Regulator",
-    "Penyelenggara",
-    "Vendor Infrastruktur",
-    "Pengguna"
-  ],
+  "requiredActors": ["Regulator", "Penyelenggara", "Vendor Infrastruktur", "Pengguna"],
   "requiredClauses": [
     {
       "modality": "obligation",
